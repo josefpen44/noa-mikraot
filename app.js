@@ -107,7 +107,7 @@ function buildPlan(now=new Date()){
       } else if(sl.type==='off'){
         items.push({k:'rest',t:'יום חופש – מנוחה ♥', m:''});
       } else {
-        let slots=sl.cap; if(behind && sl.type==='weekday' && queue.length>1 && ratio>1.15) slots=2;
+        let slots=sl.cap; if(behind && queue.length>1 && ratio>1.15){ if(sl.type==='weekday') slots=2; else if(sl.type==='fri') slots=4; else if(sl.type==='sat') slots=2; }
         const todays=[];
         // review day every ~4 new units if we have slack
         if(!behind && sinceReview>=4 && (rq.length||learnedPool.length) && sl.type!=='fri'){
@@ -131,13 +131,13 @@ function buildPlan(now=new Date()){
     // recommendations
     if(behind){
       const nextFri=(()=>{ let d=new Date(start); while(d.getDay()!==5) d=addDays(d,1); return d; })();
-      const names=remaining.slice(-Math.min(4,remaining.length)).map(x=>x.u.name);
+      const names=remaining.slice(Math.max(0,remaining.length-Math.max(2,need-cap))).slice(0,5).map(x=>x.u.name);
       recs.push({lv:'warn',t:`נשארו ${remaining.length} נושאים ו־${cap} ערבי לימוד עד המבחן – יש פיגור. ההמלצה: להקדיש את סוף השבוע הקרוב (${fmtD(nextFri)}–${fmtD(addDays(nextFri,1))}) כולו להשלמות: ${names.join(', ')}. הלו"ז כבר עבר לקצב של 2 נושאים בערב.`});
     } else if(remaining.length && ratio>0.8){
       recs.push({lv:'info',t:`הקצב צפוף אבל אפשרי (${need} יחידות לימוד ב־${cap} משבצות). כדאי לא לדלג על ערבים.`});
     }
     if(ph.left<=14 && remaining.length){
-      recs.push({lv:'warn',t:`פחות משבועיים למבחן ועדיין לא סומנו כנלמדו: ${remaining.map(x=>x.u.name).join(', ')}. מומלץ להקדיש סופ"ש שלם להשלמות ולעבור לתרגול שאלות ישיר בנושאים האלה.`});
+      const nm=remaining.map(x=>x.u.name); recs.push({lv:'warn',t:`פחות משבועיים למבחן ועדיין ${nm.length} נושאים לא סומנו כנלמדו (${nm.slice(0,5).join(', ')}${nm.length>5?' ועוד':''}). מומלץ להקדיש סופ"ש שלם להשלמות ולעבור לתרגול שאלות ישיר ("תרגול לפי נושא") במקום קריאה מלאה.`});
     }
     if(weak.length) recs.push({lv:'info',t:'נושאים חלשים לפי התרגול שלך (מתחת ל־65%): '+weak.map(i=>UMAP[i].name).join(', ')+'. נכנסו ללו"ז כימי חזרה.'});
     if(!remaining.length) recs.push({lv:'love',t:'כל הנושאים סומנו כנלמדו! מעכשיו הלו"ז מתמקד בחזרות, מבחנים מלאים ונושאים חלשים 💪'});
