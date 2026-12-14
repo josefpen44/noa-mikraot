@@ -379,10 +379,22 @@ VIEWS.topics=function(){
   app.querySelectorAll('.nm').forEach(e=>e.onclick=()=>go('unit',e.dataset.u));
   app.querySelectorAll('.seg').forEach(seg=>seg.querySelectorAll('button').forEach(b=>b.onclick=()=>{ const u=ust(seg.dataset.s); u.st=+b.dataset.v; u.at=Date.now(); save(); buildPlan(); render(); if(u.st===2) toast('כל הכבוד! 🎖️'); }));
 };
+/* קישור לקובץ ה-PDF המקורי שבו נמצא החומר של כל נושא: [קובץ, שם, עמוד ראשון, עמוד אחרון] */
+const MS='mikraot-summary.pdf', MSN='סיכום מקראות ישראל – 7 שערים';
+const SRC={s1a:[MS,MSN,1,4],s1b:[MS,MSN,4,5],s2a:[MS,MSN,6,8],s2b:[MS,MSN,8,11],s2c:[MS,MSN,12,15],s3a:[MS,MSN,15,18],s3b:[MS,MSN,18,20],
+  s4a:[MS,MSN,21,23],s4b:[MS,MSN,23,26],s5a:[MS,MSN,27,28],s5b:[MS,MSN,28,31],s6a:[MS,MSN,32,36],s6b:[MS,MSN,36,39],s6c:[MS,MSN,40,46],
+  s6d:[MS,MSN,46,47],s7a:[MS,MSN,48,51],s7b:[MS,MSN,51,54],s7c:[MS,MSN,54,57],
+  weapon:['weapon-m16.pdf','נשק M16 ועקרונות הקליעה',1,10],firstaid:['first-aid.pdf','עזרה ראשונה',1,3],topo:['topography.pdf','טופוגרפיה וניווט',1,2],tahkir:['tahkir.pdf','מבנה דו"ח תחקיר',1,2]};
+function srcHTML(id){
+  const x=SRC[id]; if(!x) return ''; const [f,nm,a,b]=x; const pages=a===b?`עמוד ${a}`:`עמודים ${a}–${b}`;
+  return `<div class="srcbox"><div><b>📄 החומר בקובץ המקורי</b><small>${esc(nm)} • ${pages}</small></div><a class="btn sm olive" href="src/${f}#page=${a}" target="_blank" rel="noopener">פתיחת ה-PDF</a></div>`+
+    (a>1?`<div class="muted" style="font-size:.8rem;margin-top:4px">אם הקובץ נפתח בעמוד הראשון, דפדפי לעמוד ${a}.</div>`:'');
+}
 VIEWS.unit=function(id){
   const u=UMAP[id]; const app=$('#app'); const s=ust(id).st;
   app.innerHTML=`<div class="card"><div class="top"><span>${esc(u.gate)}</span><button class="btn sm ghost" id="back">חזרה</button></div><h2>${esc(u.name)}</h2>
-  <div class="row"><button class="btn sm" id="pr">תרגול 15 שאלות</button><button class="btn sm ghost" id="fl">כרטיסיות לנושא</button><button class="btn sm olive" id="mk">${s===2?'סומן כנלמד ✓':'סמני כנלמד'}</button></div></div>
+  <div class="row"><button class="btn sm" id="pr">תרגול 15 שאלות</button><button class="btn sm ghost" id="fl">כרטיסיות לנושא</button><button class="btn sm olive" id="mk">${s===2?'סומן כנלמד ✓':'סמני כנלמד'}</button></div>
+  ${srcHTML(id)}</div>
   <div class="card"><div class="material">${esc(u.text)}</div></div>`;
   $('#back').onclick=()=>go('topics');
   $('#pr').onclick=()=>startQuiz({units:[id],n:15,title:'תרגול: '+u.name});
@@ -927,7 +939,7 @@ function cloudLabel(){
   if(CL.user){ if(CL.status==='err') return '⚠️ לא מסונכרן'; if(CL.status==='sync'||pushT) return '☁️ מסנכרן…'; return '☁️ מסונכרן'; }
   return '💾 נשמר במכשיר';
 }
-function refreshCloudUI(){ if(!BUSY() && (cur==='more'||cur==='home')) render(); else countdowns(); }
+function refreshCloudUI(){ if(document.getElementById('welcome')) renderWelcome(); if(!BUSY() && (cur==='more'||cur==='home')) render(); else countdowns(); }
 function errMsg(e){
   const c=(e&&e.code)||''; const M={
     'auth/popup-closed-by-user':'החלון נסגר לפני שההתחברות הסתיימה','auth/cancelled-popup-request':'החלון נסגר לפני שההתחברות הסתיימה',
@@ -947,7 +959,7 @@ async function cloudInit(){
   try{ if(!window.FBSDK) await loadScript('fb.js?v=1'); }catch(e){ CL.status='err'; CL.err='לא הצלחתי לטעון את רכיב הסנכרון (אין אינטרנט?)'; refreshCloudUI(); return; }
   FBX=window.FBSDK; const app=FBX.initializeApp(cfg); fauth=FBX.getAuth(app); fdb=FBX.getFirestore(app);
   if(cfg.emulator){ FBX.connectAuthEmulator(fauth,'http://127.0.0.1:9099',{disableWarnings:true}); FBX.connectFirestoreEmulator(fdb,'127.0.0.1',8080); }
-  FBX.onAuthStateChanged(fauth, u=>{ CL.user=u||null; if(unsub){ unsub(); unsub=null; } lastCloudCanon=null; if(u) startSync(u); else { CL.status='out'; refreshCloudUI(); } });
+  FBX.onAuthStateChanged(fauth, u=>{ CL.user=u||null; if(unsub){ unsub(); unsub=null; } lastCloudCanon=null; if(u){ closeWelcome(true); startSync(u); } else { CL.status='out'; refreshCloudUI(); } });
 }
 const userRef=()=>FBX.doc(fdb,'users',CL.user.uid);
 function slim(st){ const o={}; Object.keys(st).forEach(k=>{ if(k!=='plan') o[k]=st[k]; }); return o; }
@@ -1026,6 +1038,36 @@ function mergeStates(a,b){
   o.mt=Math.max(a.mt||0,b.mt||0); o.saved=Math.max(a.saved||0,b.saved||0);
   return o;
 }
+/* מסך פתיחה בכניסה הראשונה למכשיר: כניסה עם Google (מומלץ), מייל, או המשך בלי חשבון */
+function showWelcome(){
+  if(!cloudCfg() || S.welcomed || CL.user || document.getElementById('welcome')) return;
+  const w=document.createElement('div'); w.id='welcome'; w.className='welcome'; document.body.appendChild(w); renderWelcome();
+}
+function renderWelcome(){
+  const w=document.getElementById('welcome'); if(!w) return; const ready=!!FBX && CL.status!=='loading';
+  const keepE=(w.querySelector('#cEmail')||{}).value;
+  w.innerHTML=`<div class="wbox">
+    <div class="tag">♥</div>
+    <h2>ברוכה הבאה, ${esc(S.settings.name)}!</h2>
+    <p>כאן מתחילים את המסלול למבחן המקראות. כדי שההתקדמות תישמר ותתעדכן <b>בזמן אמת בין הטלפון למחשב</b>, היכנסי עם חשבון Google. בכל מכשיר נכנסים עם אותו חשבון.</p>
+    ${CL.err?`<div class="alert warn">${esc(CL.err)}</div>`:''}
+    ${CL.status==='err'&&!FBX?`<div class="alert warn">${esc(CL.err||'אין חיבור כרגע')}</div>`:''}
+    <button class="btn gbtn" data-cg="1" ${ready?'':'disabled'}><span class="g">G</span>${ready?'כניסה עם Google':'טוען…'}</button>
+    <details ${CL.formOpen?'open':''}><summary>כניסה עם מייל וסיסמה</summary>
+      <input type="email" id="cEmail" placeholder="מייל" autocomplete="email" dir="ltr" value="${esc(keepE||CL.email||'')}">
+      <input type="password" id="cPass" placeholder="סיסמה (6 תווים לפחות)" autocomplete="current-password" dir="ltr">
+      <div class="row"><button class="btn sm olive" data-cem="1" ${ready?'':'disabled'}>כניסה / יצירת חשבון</button><button class="btn sm ghost" data-creset="1" ${ready?'':'disabled'}>שכחתי סיסמה</button></div>
+    </details>
+    <button class="linkbtn" id="wskip">המשך בלי חשבון (ההתקדמות תישמר רק במכשיר הזה)</button>
+  </div>`;
+  bindCloud(w);
+  w.querySelector('#wskip').onclick=()=>closeWelcome(false);
+}
+function closeWelcome(signed){
+  const w=document.getElementById('welcome'); if(!w && S.welcomed) return;
+  if(w) w.remove(); if(!S.welcomed){ S.welcomed=signed?'google':'skip'; save(); }
+  if(!signed) toast('אפשר להתחבר בכל רגע מלשונית "עוד"');
+}
 function cloudPromptHTML(){
   if(!cloudCfg() || CL.user || CL.status!=='out' || S.cloudLater) return '';
   return `<div class="card cloud"><h3>☁️ שההתקדמות תעבור לבד בין הטלפון למחשב?</h3><div class="muted">מתחברים פעם אחת בכל מכשיר – ומשם הכול מסתנכרן אוטומטית.</div>
@@ -1075,7 +1117,7 @@ function bindCloud(root){
 
 /* ---------- boot ---------- */
 ensurePlan(); render();
-cloudInit();
+cloudInit(); showWelcome();
 window.__noa={parseTell,daySlots,windowsFor,generateReport,mastery,mergeStates,canon,S:()=>S,CL};
 if('serviceWorker' in navigator && (location.protocol==='https:'||location.hostname==='localhost')){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
 })();

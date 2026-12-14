@@ -58,6 +58,19 @@ nav button.on .i{transform:translateY(-1px)}
 .pill.olive{background:var(--olive);color:#fff}
 .pill.ok{background:#dff0e3;color:#22663a}
 .pill.bad{background:#fbe0e2;color:#9b2630}
+.welcome{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:18px;background:linear-gradient(160deg,#4b5d3a 0%,#6b7a4f 45%,#d6457a 130%);overflow:auto}
+.wbox{background:#fffaf3;border-radius:22px;max-width:420px;width:100%;padding:24px 20px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.25)}
+.wbox .tag{width:58px;height:74px;margin:0 auto 10px;border-radius:12px 12px 18px 18px;background:linear-gradient(#e6e2d6,#bdb6a2);display:flex;align-items:center;justify-content:center;font-size:30px;color:#d6457a;box-shadow:inset 0 0 0 2px #fff8}
+.wbox h2{margin:4px 0 8px}.wbox p{color:#5a5546;line-height:1.55;margin:0 0 14px}
+.wbox .gbtn{width:100%;display:flex;align-items:center;justify-content:center;gap:10px;font-size:1.05rem;padding:14px}
+.wbox .gbtn .g{background:#fff;color:#4285f4;font-weight:800;border-radius:50%;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center}
+.wbox details{margin-top:14px;text-align:right}.wbox details input{margin-top:8px}.wbox details .row{margin-top:8px}
+.wbox .linkbtn{margin-top:16px;background:none;border:0;color:#6b6450;text-decoration:underline;font:inherit;font-size:.88rem;cursor:pointer}
+.btn:disabled{opacity:.6;cursor:default}
+a.btn{text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+.srcbox{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:10px 12px;border-radius:14px;background:#f4efe2;border:1px dashed #b9ab84}
+.srcbox a{white-space:nowrap;flex-shrink:0}
+.srcbox small{display:block;color:#6b6450;font-size:.82rem;margin-top:2px}
 .btn{font:inherit;font-weight:600;border:0;border-radius:14px;padding:11px 16px;cursor:pointer;background:var(--rose);color:#fff;box-shadow:0 3px 0 #a8305d;transition:transform .05s}
 .btn:active{transform:translateY(2px);box-shadow:0 1px 0 #a8305d}
 .btn.olive{background:var(--olive);box-shadow:0 3px 0 var(--olive-dark)}
@@ -160,6 +173,6 @@ input[type=time]{font:inherit;width:100%;border:1.5px solid #eadfd2;border-radiu
 <nav id="nav"></nav>
 <script src="firebase-config.js?v=2"></script>
 <script src="data.js?v=2"></script>
-<script src="app.js?v=4"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>
