@@ -1,0 +1,567 @@
+/* המסלול של נועה – מעטפת למידה למקראות. הכל רץ בדפדפן, ההתקדמות נשמרת במכשיר. */
+(function(){
+'use strict';
+const D = window.DATA;
+const UNITS = D.units;
+const BANK = D.bank;
+const UMAP = Object.fromEntries(UNITS.map(u=>[u.id,u]));
+const KEY = 'noa_mikraot_v1';
+const DAY = 86400000;
+const HEB_DAYS = ['ראשון','שני','שלישי','רביעי','חמישי','שישי','שבת'];
+
+/* ---------- state ---------- */
+const defState = () => ({
+  v:1, units:{}, q:{}, exams:[], plan:null, rev:{},
+  settings:{exam1:'2027-01-11', exam2:'2027-03-01', fri:true, sat:true, name:'נועה'},
+  log:{}, created:Date.now()
+});
+let S;
+try { S = Object.assign(defState(), JSON.parse(localStorage.getItem(KEY)||'{}')); }
+catch(e){ S = defState(); }
+S.settings = Object.assign(defState().settings, S.settings||{});
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
+
+/* ---------- helpers ---------- */
+const $ = (s,el=document)=>el.querySelector(s);
+const esc = s => String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const shuffle = a => { a=a.slice(); for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];} return a; };
+const pick = (a,n)=>shuffle(a).slice(0,n);
+const dkey = d => { const x=new Date(d); return x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0'); };
+const parseD = s => { const [y,m,d]=s.split('-').map(Number); return new Date(y,m-1,d); };
+const startOf = d => { const x=new Date(d); x.setHours(0,0,0,0); return x; };
+const addDays = (d,n)=>{ const x=new Date(d); x.setDate(x.getDate()+n); return x; };
+const daysBetween = (a,b)=>Math.round((startOf(b)-startOf(a))/DAY);
+const fmtD = d => { const x=new Date(d); return HEB_DAYS[x.getDay()]+' '+x.getDate()+'.'+(x.getMonth()+1); };
+function toast(msg){ const t=document.createElement('div'); t.className='toast'; t.textContent=msg; document.body.appendChild(t); setTimeout(()=>t.remove(),2600); }
+function logToday(field,n=1){ const k=dkey(Date.now()); S.log[k]=S.log[k]||{q:0,c:0,min:0}; S.log[k][field]=(S.log[k][field]||0)+n; }
+
+/* ---------- unit stats ---------- */
+const unitQs = {}; UNITS.forEach(u=>unitQs[u.id]=[]); BANK.forEach(q=>{ (unitQs[q.t]||(unitQs[q.t]=[])).push(q); });
+function ust(id){ return S.units[id] || (S.units[id]={st:0}); }
+function unitAcc(id){
+  let n=0,c=0; (unitQs[id]||[]).forEach(q=>{ const s=S.q[q.id]; if(s){ n+=s.n; c+=s.c; } });
+  return {n,c,acc:n?c/n:null};
+}
+function unitWeight(u){ const L=u.text.length, n=(unitQs[u.id]||[]).length; return (L>9000 || n>90) ? 2 : 1; }
+function doneCount(){ return UNITS.filter(u=>ust(u.id).st===2).length; }
+
+/* ---------- spaced repetition (Leitner) ---------- */
+const BOX_DAYS=[0,1,2,4,8,16];
+function record(q, ok){
+  const s = S.q[q.id] || (S.q[q.id]={n:0,c:0,b:0,d:0});
+  s.n++; if(ok) s.c++;
+  s.b = ok ? Math.min(5,(s.b||0)+1) : 0;
+  s.d = Date.now() + BOX_DAYS[s.b]*DAY;
+  s.l = Date.now();
+  logToday('q'); if(ok) logToday('c');
+  // auto-suggest marking a unit as learned
+  const a = unitAcc(q.t), u = ust(q.t);
+  if(u.st<2 && a.n>=12 && a.acc>=0.8 && !u.sugg){ u.sugg=1; setTimeout(()=>toast('🎖️ 80%+ ב"'+UMAP[q.t].name+'" – אפשר לסמן כנלמד!'),400); }
+  save();
+}
+function dueQs(){ const now=Date.now(); return BANK.filter(q=>{ const s=S.q[q.id]; return s && s.d<=now; }); }
+
+/* ---------- exam phase ---------- */
+function phase(now=new Date()){
+  const e1=parseD(S.settings.exam1), e2=parseD(S.settings.exam2);
+  if(startOf(now)<=e1) return {p:1, exam:e1, left:daysBetween(now,e1)};
+  if(startOf(now)<=e2) return {p:2, exam:e2, left:daysBetween(now,e2)};
+  return {p:3, exam:null, left:0};
+}
+
+/* ---------- planner (rebuilt every day at 23:00) ---------- */
+function lastBoundary(now=new Date()){ const b=new Date(now); b.setHours(23,0,0,0); if(now<b) b.setDate(b.getDate()-1); return b.getTime(); }
+function planStart(now=new Date()){ return now.getHours()>=23 ? startOf(addDays(now,1)) : startOf(now); }
+function daySlots(d){
+  const w=d.getDay();
+  if(w<=4) return {type:'weekday', cap:1};
+  if(w===5) return S.settings.fri ? {type:'fri',cap:2} : {type:'off',cap:0};
+  return S.settings.sat ? {type:'sat',cap:1} : {type:'off',cap:0};
+}
+function weakUnits(){
+  return UNITS.map(u=>({u,a:unitAcc(u.id)})).filter(x=>x.a.n>=6 && x.a.acc<0.65).sort((a,b)=>a.a.acc-b.a.acc).map(x=>x.u);
+}
+function buildPlan(now=new Date()){
+  const ph=phase(now); const start=planStart(now); const days=[];
+  const remaining=[];
+  UNITS.filter(u=>ust(u.id).st===1).forEach(u=>remaining.push({u,w:unitWeight(u)}));
+  UNITS.filter(u=>ust(u.id).st===0).forEach(u=>remaining.push({u,w:unitWeight(u)}));
+  const weak=weakUnits().map(u=>u.id);
+  const reviewQueue=[...new Set([...weak, ...Object.keys(S.rev).filter(k=>S.rev[k])])];
+  const learned=UNITS.filter(u=>ust(u.id).st===2).map(u=>u.id);
+  const recs=[];
+  if(ph.p===1){
+    const e1=ph.exam; const lastLearnDay=addDays(e1,-4);
+    let cap=0; for(let d=new Date(start); d<=lastLearnDay; d=addDays(d,1)) cap+=daySlots(d).cap;
+    const need=remaining.reduce((s,x)=>s+x.w,0);
+    const ratio=cap?need/cap:99;
+    const behind = need>cap;
+    let queue=remaining.slice(); let rq=reviewQueue.slice(); let sinceReview=0; let ri=0;
+    const learnedPool=[...learned];
+    for(let d=new Date(start); d<e1; d=addDays(d,1)){
+      const dl=daysBetween(d,e1); const sl=daySlots(d); const items=[];
+      if(dl<=3){
+        items.push({k:'exam',t:'מבחן מלא (סימולציה)', m:'שעה ורבע, בתנאי מבחן אמיתיים'});
+        items.push({k:'weak',t:'תיקון טעויות מהמבחן + נושאים חלשים', m:'מסך "המורה" → טעויות'});
+        items.push({k:'flash',t:'כרטיסיות זיכרון – חזרה מהירה', m:'15 דק׳'});
+      } else if(sl.type==='off'){
+        items.push({k:'rest',t:'יום חופש – מנוחה ♥', m:''});
+      } else {
+        let slots=sl.cap; if(behind && sl.type==='weekday' && queue.length>1 && ratio>1.15) slots=2;
+        const todays=[];
+        // review day every ~4 new units if we have slack
+        if(!behind && sinceReview>=4 && (rq.length||learnedPool.length) && sl.type!=='fri'){
+          const r = rq.length ? rq.shift() : learnedPool[(ri++)%learnedPool.length];
+          items.push({k:'review',u:r,t:'חזרה וחיזוק: '+UMAP[r].name, m:'קריאה מהירה + 20 שאלות תרגול'});
+          sinceReview=0; slots--;
+        }
+        while(slots>0 && queue.length){ const x=queue[0]; todays.push(x.u); if(x.w>1 && slots===1 && !x.half){ x.half=true; queue[0]=x; slots=0; break;} queue.shift(); slots-=x.half?1:x.w; }
+        todays.forEach(u=>{ items.push({k:'learn',u:u.id,t:'לימוד: '+u.gate+' – '+u.name, m:'קריאת החומר + סימון מושגים'}); items.push({k:'practice',u:u.id,t:'תרגול שאלות: '+u.name, m:'15–20 שאלות במסך המורה'}); learnedPool.push(u.id); sinceReview++; });
+        if(!todays.length && !items.length){
+          const r = rq.length ? rq.shift() : (learnedPool.length? learnedPool[(ri++)%learnedPool.length] : null);
+          if(r) items.push({k:'review',u:r,t:'חזרה וחיזוק: '+UMAP[r].name, m:'קריאה מהירה + 20 שאלות'});
+        }
+        if(sl.type==='sat' && dl<=24) items.push({k:'exam',t:'מבחן מלא של סוף שבוע', m:'וניתוח טעויות'});
+        else if(sl.type==='sat' && dl>24) items.push({k:'quiz',t:'מבחן תרגול קצר על מה שנלמד השבוע', m:'25 שאלות'});
+        items.push({k:'flash',t:'משחק זיכרון / כרטיסיות', m:'10–15 דק׳ לסיום הערב'});
+      }
+      days.push({d:dkey(d), dl, type:sl.type, items});
+    }
+    days.push({d:dkey(e1), dl:0, type:'exam', items:[{k:'bigexam',t:'🎖️ מבחן המקראות! בהצלחה נועה ♥',m:''}]});
+    // recommendations
+    if(behind){
+      const nextFri=(()=>{ let d=new Date(start); while(d.getDay()!==5) d=addDays(d,1); return d; })();
+      const names=remaining.slice(-Math.min(4,remaining.length)).map(x=>x.u.name);
+      recs.push({lv:'warn',t:`נשארו ${remaining.length} נושאים ו־${cap} ערבי לימוד עד המבחן – יש פיגור. ההמלצה: להקדיש את סוף השבוע הקרוב (${fmtD(nextFri)}–${fmtD(addDays(nextFri,1))}) כולו להשלמות: ${names.join(', ')}. הלו"ז כבר עבר לקצב של 2 נושאים בערב.`});
+    } else if(remaining.length && ratio>0.8){
+      recs.push({lv:'info',t:`הקצב צפוף אבל אפשרי (${need} יחידות לימוד ב־${cap} משבצות). כדאי לא לדלג על ערבים.`});
+    }
+    if(ph.left<=14 && remaining.length){
+      recs.push({lv:'warn',t:`פחות משבועיים למבחן ועדיין לא סומנו כנלמדו: ${remaining.map(x=>x.u.name).join(', ')}. מומלץ להקדיש סופ"ש שלם להשלמות ולעבור לתרגול שאלות ישיר בנושאים האלה.`});
+    }
+    if(weak.length) recs.push({lv:'info',t:'נושאים חלשים לפי התרגול שלך (מתחת ל־65%): '+weak.map(i=>UMAP[i].name).join(', ')+'. נכנסו ללו"ז כימי חזרה.'});
+    if(!remaining.length) recs.push({lv:'love',t:'כל הנושאים סומנו כנלמדו! מעכשיו הלו"ז מתמקד בחזרות, מבחנים מלאים ונושאים חלשים 💪'});
+  } else if(ph.p===2){
+    const e2=ph.exam; const pool=UNITS.map(u=>({id:u.id,a:unitAcc(u.id)})).sort((a,b)=>((a.a.acc??0.5)-(b.a.acc??0.5)));
+    let i=0;
+    for(let d=new Date(start); d<e2; d=addDays(d,1)){
+      const dl=daysBetween(d,e2); const sl=daySlots(d); const items=[];
+      if(dl<=3){ items.push({k:'exam',t:'מבחן מלא (סימולציה)',m:''}); items.push({k:'weak',t:'תיקון טעויות ונושאים חלשים',m:''}); }
+      else if(sl.type==='off'){ items.push({k:'rest',t:'יום חופש ♥',m:''}); }
+      else if(sl.type==='sat'){ items.push({k:(dl<=21?'exam':'quiz'),t:dl<=21?'מבחן מלא שבועי':'מבחן רענון קצר',m:'וניתוח טעויות'}); }
+      else {
+        const light = dl>21; // רענון קליל בהתחלה, מתגבר לקראת המבחן
+        const u1=pool[i++%pool.length].id; items.push({k:'review',u:u1,t:'רענון: '+UMAP[u1].name,m:light?'20 דק׳ קריאה + 10 שאלות':'קריאה + 20 שאלות'});
+        if(!light || sl.type==='fri'){ const u2=pool[i++%pool.length].id; items.push({k:'review',u:u2,t:'רענון: '+UMAP[u2].name,m:'קריאה + 15 שאלות'}); }
+        items.push({k:'flash',t:'כרטיסיות "חזרה מרווחת" – מה שהגיע זמנו',m:'10 דק׳'});
+      }
+      days.push({d:dkey(d),dl,type:sl.type,items});
+    }
+    days.push({d:dkey(e2),dl:0,type:'exam',items:[{k:'bigexam',t:'🎖️ מבחן המקראות השני! בהצלחה ♥',m:''}]});
+    recs.push({lv:'info',t:'שלב הרענון: עד המבחן ב־'+fmtD(e2)+' הלו"ז שומר על החומר חי – ערבים קצרים, חזרה מרווחת ומבחן בכל שבת. מ־3 שבועות לפני המבחן הקצב עולה.'});
+    if(weak.length) recs.push({lv:'warn',t:'נושאים שכדאי לחזק: '+weak.map(i=>UMAP[i].name).join(', ')});
+  } else {
+    recs.push({lv:'love',t:'סיימת את שני המבחנים! גאים בך ♥'});
+  }
+  const due=dueQs().length; if(due>=10) recs.push({lv:'info',t:`יש ${due} שאלות שהגיע הזמן לחזור עליהן (חזרה מרווחת). 10 דקות בכרטיסיות יספיקו.`});
+  S.plan={gen:Date.now(), days, recs}; save();
+  return S.plan;
+}
+function ensurePlan(){ if(!S.plan || S.plan.gen < lastBoundary()) buildPlan(); return S.plan; }
+function timesFor(type){
+  if(type==='weekday') return ['19:00–19:15','19:15–20:30','20:45–21:45','21:45–22:30','22:30–23:00'];
+  if(type==='fri') return ['10:00–11:15','11:30–12:30','12:45–14:00','14:00–14:30','14:30–15:00'];
+  if(type==='sat') return ['18:00–19:15','19:30–20:30','20:45–21:30','21:30–22:00','22:00–22:15'];
+  return ['','','','',''];
+}
+setInterval(()=>{ if(S.plan && S.plan.gen < lastBoundary()){ buildPlan(); if(cur==='home'||cur==='plan') render(); toast('🗓️ הלו"ז עודכן לפי ההתקדמות שלך'); } }, 60000);
+
+/* ---------- question selection ---------- */
+function scoreForPick(q){
+  const s=S.q[q.id]; let sc=Math.random();
+  if(q.real) sc+=0.6;
+  if(!s) sc+=0.5; else { if(s.d<=Date.now()) sc+=1; sc+= (1-(s.c/s.n)); }
+  return sc;
+}
+function selectQs(units, n, opts={}){
+  let pool=BANK.filter(q=>units.includes(q.t));
+  if(opts.types) pool=pool.filter(q=>opts.types.includes(qtype(q)));
+  return pool.map(q=>[scoreForPick(q),q]).sort((a,b)=>b[0]-a[0]).slice(0,n).map(x=>x[1]);
+}
+function qtype(q){ return q.order?'order':(q.opts?'mc':'open'); }
+
+/* ---------- open answer similarity ---------- */
+const PRE='והבלמשכ';
+function toks(s){ const out=new Set(); (String(s).match(/[א-תA-Za-z0-9]+/g)||[]).forEach(w=>{ if(w.length<2) return; out.add(w); if(w.length>3 && PRE.includes(w[0])) out.add(w.slice(1)); }); return out; }
+const STOP=new Set(['של','את','על','עם','הוא','היא','זה','או','גם','כי','לא','כל','מה','מי','אשר','בין','היה','היו','את','לפי']);
+function similarity(ans, model){
+  const a=toks(ans), m=[...toks(model)].filter(w=>!STOP.has(w));
+  if(!m.length) return 0; let hit=0; m.forEach(w=>{ if(a.has(w)) hit++; });
+  return hit/m.length;
+}
+function answerText(q){ if(q.opts) return q.ans.map(i=>q.opts[i]).join(' / '); if(q.order) return q.order.map((x,i)=>(i+1)+'. '+x).join('  '); return q.a; }
+
+/* ---------- views ---------- */
+let cur='home', curArg=null;
+const TABS=[['home','🏠','היום'],['plan','🗓️','לו"ז'],['topics','🎯','נושאים'],['teacher','🎖️','המורה'],['more','⚙️','עוד']];
+function nav(){ $('#nav').innerHTML=TABS.map(([k,i,l])=>`<button data-k="${k}" class="${cur===k?'on':''}"><span class="i">${i}</span>${l}</button>`).join(''); $('#nav').querySelectorAll('button').forEach(b=>b.onclick=()=>go(b.dataset.k)); }
+function go(k,arg){ cur=k; curArg=arg; render(); window.scrollTo(0,0); }
+function countdowns(){
+  const now=new Date(); const e1=parseD(S.settings.exam1), e2=parseD(S.settings.exam2);
+  const d1=daysBetween(now,e1), d2=daysBetween(now,e2);
+  const pct=Math.round(100*doneCount()/UNITS.length);
+  $('#cds').innerHTML=`<div class="cd"><small>מבחן ראשון ${e1.getDate()}.${e1.getMonth()+1}</small><b>${d1>=0?d1:'✓'}</b> ${d1>=0?'ימים':''}</div><div class="cd"><small>מבחן שני ${e2.getDate()}.${e2.getMonth()+1}</small><b>${d2>=0?d2:'✓'}</b> ${d2>=0?'ימים':''}</div><div class="cd"><small>נושאים שנלמדו</small><b>${pct}%</b></div>`;
+}
+function render(){ nav(); countdowns(); const v=VIEWS[cur]||VIEWS.home; $('#app').innerHTML=''; v(curArg); }
+
+const GREET=()=>{ const h=new Date().getHours(); return h<12?'בוקר טוב':h<17?'צהריים טובים':h<21?'ערב טוב':'לילה טוב'; };
+const MOTTO=['חיילת חזקה, לב ענק ♥','צעד אחרי צעד – ככה כובשים מבחנים 🎖️','את מסוגלת לכל דבר ♥','משמעת היום = ביטחון מחר','אלופה. ממשיכים 💪','כל שאלה שתרגלת היא נקודה במבחן'];
+
+function itemAction(it){
+  if(it.k==='learn'||it.k==='review') return `<button class="btn sm ghost" data-go="unit:${it.u}">לחומר</button> <button class="btn sm" data-go="quiz:${it.u}">תרגול</button>`;
+  if(it.k==='practice') return `<button class="btn sm" data-go="quiz:${it.u}">התחילי</button>`;
+  if(it.k==='exam') return `<button class="btn sm olive" data-go="exam">למבחן</button>`;
+  if(it.k==='quiz') return `<button class="btn sm" data-go="quizweek">התחילי</button>`;
+  if(it.k==='flash') return `<button class="btn sm ghost" data-go="memory">משחק</button> <button class="btn sm ghost" data-go="flash">כרטיסיות</button>`;
+  if(it.k==='weak') return `<button class="btn sm" data-go="mistakes">טעויות</button>`;
+  return '';
+}
+function bindGo(root){
+  root.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{
+    const [k,a]=b.dataset.go.split(':');
+    if(k==='unit') go('unit',a);
+    else if(k==='quiz') startQuiz({units:[a], n:15, title:'תרגול: '+UMAP[a].name});
+    else if(k==='quizweek'){ const ids=UNITS.filter(u=>ust(u.id).st>0).map(u=>u.id); startQuiz({units:ids.length?ids:UNITS.map(u=>u.id), n:25, title:'מבחן תרגול קצר'}); }
+    else if(k==='exam') startExam();
+    else if(k==='memory') startMemory();
+    else if(k==='flash') startFlash();
+    else if(k==='mistakes') startMistakes();
+    else go(k,a);
+  });
+}
+
+const VIEWS={};
+VIEWS.home=function(){
+  const plan=ensurePlan(); const today=plan.days[0]; const app=$('#app');
+  const tm=timesFor(today?today.type:'off');
+  const lg=S.log[dkey(Date.now())]||{q:0,c:0};
+  let h=`<div class="card"><h2>${GREET()} ${esc(S.settings.name)} <span class="heart">♥</span></h2><div class="muted">${MOTTO[new Date().getDate()%MOTTO.length]}</div>
+  <div class="row" style="margin-top:10px"><span class="pill olive">היום: ${lg.q} שאלות</span><span class="pill rose">${lg.q?Math.round(100*lg.c/lg.q):0}% הצלחה</span><span class="pill">${doneCount()}/${UNITS.length} נושאים</span></div></div>`;
+  plan.recs.forEach(r=>h+=`<div class="alert ${r.lv}">${r.lv==='warn'?'⚠️ ':r.lv==='love'?'♥ ':'💡 '}${esc(r.t)}</div>`);
+  if(today){
+    const isToday = today.d===dkey(Date.now());
+    h+=`<div class="card"><h2>🗓️ ${isToday?'התוכנית להערב':'התוכנית למחר'} – ${fmtD(parseD(today.d))}</h2>`;
+    if(today.type==='weekday') h+=`<div class="muted">ימי א׳–ה׳: מ־19:00 ועד 23:00 לכל המאוחר</div>`;
+    h+=`<div class="slot"><div class="tm">${tm[0]}</div><div class="what">חימום – חזרה מרווחת<small>${dueQs().length} שאלות ממתינות לחזרה</small></div><div><button class="btn sm ghost" data-go="flash">כרטיסיות</button></div></div>`;
+    today.items.forEach((it,i)=>{ h+=`<div class="slot"><div class="tm">${tm[Math.min(i+1,4)]}</div><div class="what">${esc(it.t)}<small>${esc(it.m||'')}</small></div><div>${itemAction(it)}</div></div>`; });
+    h+=`</div>`;
+  }
+  h+=`<div class="card"><h2>🎖️ קיצורי דרך</h2><div class="grid2">
+   <div class="tile" data-go="quizsmart"><span class="em">🧠</span><b>תרגול חכם</b><small>שאלות לפי מה שהכי צריך עכשיו</small></div>
+   <div class="tile" data-go="exam"><span class="em">📝</span><b>מבחן מלא</b><small>${examSize().n} שאלות, ${examSize().min} דק׳</small></div>
+   <div class="tile" data-go="memory"><span class="em">🃏</span><b>משחק זיכרון</b><small>מצאי את הזוגות</small></div>
+   <div class="tile" data-go="flash"><span class="em">⚡</span><b>כרטיסיות</b><small>חזרה מרווחת</small></div></div></div>`;
+  h+=`<div class="muted center">הלו"ז מתעדכן אוטומטית כל יום ב־23:00 לפי ההתקדמות. עודכן לאחרונה: ${new Date(plan.gen).toLocaleString('he-IL',{weekday:'short',hour:'2-digit',minute:'2-digit'})}</div>`;
+  app.innerHTML=h; bindGo(app);
+  app.querySelectorAll('[data-go="quizsmart"]').forEach(b=>b.onclick=()=>startSmart());
+};
+VIEWS.plan=function(){
+  const plan=ensurePlan(); const app=$('#app'); const todayK=dkey(Date.now());
+  let h=`<div class="card"><h2>🗓️ הלו"ז המלא</h2><div class="muted">נבנה מחדש כל לילה ב־23:00 לפי מה שסימנת ולפי התוצאות בתרגולים. ימי א׳–ה׳: 19:00–23:00. ${S.settings.fri?'שישי: בוקר-צהריים. ':''}${S.settings.sat?'שבת: ערב.':''}</div>
+  <div class="row" style="margin-top:8px"><button class="btn sm ghost" id="rebuild">עדכני עכשיו</button></div></div>`;
+  plan.recs.forEach(r=>h+=`<div class="alert ${r.lv}">${esc(r.t)}</div>`);
+  plan.days.forEach(d=>{
+    const cls = d.type==='exam'?'exam':(d.d===todayK?'today':'');
+    h+=`<div class="day ${cls}"><h4><span>${fmtD(parseD(d.d))}</span><span class="muted">${d.dl>0?d.dl+' ימים למבחן':''}</span></h4><ul>${d.items.map(it=>`<li>${esc(it.t)}</li>`).join('')}</ul></div>`;
+  });
+  app.innerHTML=h; $('#rebuild').onclick=()=>{ buildPlan(); render(); toast('הלו"ז עודכן'); };
+};
+VIEWS.topics=function(){
+  const app=$('#app'); let h=`<div class="card"><h2>🎯 סימנון נושאים</h2><div class="muted">סמני לכל נושא: לא התחלתי / בלמידה / נלמד ✓. הלו"ז נבנה מחדש לפי הסימונים.</div>
+  <div class="prog" style="margin-top:10px"><i style="width:${Math.round(100*doneCount()/UNITS.length)}%"></i></div></div>`;
+  let lastGate='';
+  UNITS.forEach(u=>{
+    if(u.gate!==lastGate){ if(lastGate) h+='</div>'; h+=`<div class="card"><h3>${esc(u.gate==='צבאי'?'נושאים צבאיים':'מקראות ישראל – '+u.gate)}</h3>`; lastGate=u.gate; }
+    const s=ust(u.id).st, a=unitAcc(u.id);
+    h+=`<div class="unit"><div class="nm" data-u="${u.id}">${esc(u.name)}<small>${(unitQs[u.id]||[]).length} שאלות במאגר${a.n?` • ${Math.round(a.acc*100)}% הצלחה (${a.n})`:''}</small></div>
+    <div class="seg" data-s="${u.id}"><button data-v="0" class="${s===0?'on0':''}">טרם</button><button data-v="1" class="${s===1?'on1':''}">בלמידה</button><button data-v="2" class="${s===2?'on2':''}">נלמד ✓</button></div></div>`;
+  });
+  h+='</div>';
+  app.innerHTML=h;
+  app.querySelectorAll('.nm').forEach(e=>e.onclick=()=>go('unit',e.dataset.u));
+  app.querySelectorAll('.seg').forEach(seg=>seg.querySelectorAll('button').forEach(b=>b.onclick=()=>{ const u=ust(seg.dataset.s); u.st=+b.dataset.v; u.at=Date.now(); save(); buildPlan(); render(); if(u.st===2) toast('כל הכבוד! 🎖️'); }));
+};
+VIEWS.unit=function(id){
+  const u=UMAP[id]; const app=$('#app'); const s=ust(id).st;
+  app.innerHTML=`<div class="card"><div class="top"><span>${esc(u.gate)}</span><button class="btn sm ghost" id="back">חזרה</button></div><h2>${esc(u.name)}</h2>
+  <div class="row"><button class="btn sm" id="pr">תרגול 15 שאלות</button><button class="btn sm ghost" id="fl">כרטיסיות לנושא</button><button class="btn sm olive" id="mk">${s===2?'סומן כנלמד ✓':'סמני כנלמד'}</button></div></div>
+  <div class="card"><div class="material">${esc(u.text)}</div></div>`;
+  $('#back').onclick=()=>go('topics');
+  $('#pr').onclick=()=>startQuiz({units:[id],n:15,title:'תרגול: '+u.name});
+  $('#fl').onclick=()=>startFlash([id]);
+  $('#mk').onclick=()=>{ ust(id).st=2; save(); buildPlan(); toast('כל הכבוד! 🎖️'); go('unit',id); };
+  if(s===0){ ust(id).st=1; save(); }
+};
+VIEWS.teacher=function(){
+  const app=$('#app'); const es=examSize();
+  let h=`<div class="card"><h2>🎖️ המורה של נועה</h2><div class="muted">כל השאלות מבוססות על חומרי המקראות ועל שאלות אמיתיות ממבחנים. המורה בוחרת שאלות לפי מה שהכי צריך תרגול, ואחרי כל טעות מראה את התשובה ואת המקור מהחומר.</div></div>
+  <div class="grid2">
+   <div class="tile" id="t1"><span class="em">🧠</span><b>תרגול חכם</b><small>15 שאלות: חלשות, שהגיע זמנן ואמיתיות</small></div>
+   <div class="tile" id="t2"><span class="em">📝</span><b>${es.label}</b><small>${es.n} שאלות • ${es.min} דק׳ • הגשה וציון</small></div>
+   <div class="tile" id="t3"><span class="em">🃏</span><b>משחק זיכרון</b><small>הפכי קלפים ומצאי זוגות שאלה-תשובה</small></div>
+   <div class="tile" id="t4"><span class="em">⚡</span><b>כרטיסיות</b><small>חזרה מרווחת (${dueQs().length} ממתינות)</small></div>
+   <div class="tile" id="t5"><span class="em">⭐</span><b>שאלות אמיתיות</b><small>מתוך מבחנים שנשאלו בפועל</small></div>
+   <div class="tile" id="t6"><span class="em">🔁</span><b>הטעויות שלי</b><small>שאלות שטעית בהן לאחרונה</small></div>
+  </div>
+  <div class="card"><h3>תרגול לפי נושא</h3><select id="tsel">${UNITS.map(u=>`<option value="${u.id}">${esc(u.gate+' – '+u.name)}</option>`).join('')}</select>
+  <div class="row" style="margin-top:8px"><button class="btn sm" id="tgo">תרגול</button><button class="btn sm ghost" id="tmem">זיכרון</button><button class="btn sm ghost" id="topen">שאלות פתוחות</button></div></div>`;
+  if(S.exams.length){
+    h+=`<div class="card"><h3>היסטוריית מבחנים</h3>${S.exams.slice(-8).reverse().map(e=>`<div class="bar"><span class="l">${new Date(e.date).toLocaleDateString('he-IL')} • ${e.n} שאלות</span><span class="p"><span class="prog"><i style="width:${e.score}%"></i></span></span><b>${e.score}</b></div>`).join('')}</div>`;
+  }
+  app.innerHTML=h;
+  $('#t1').onclick=()=>startSmart(); $('#t2').onclick=()=>startExam(); $('#t3').onclick=()=>startMemory(); $('#t4').onclick=()=>startFlash(); $('#t5').onclick=()=>startQuiz({pool:BANK.filter(q=>q.real), n:20, title:'שאלות אמיתיות ממבחנים'}); $('#t6').onclick=()=>startMistakes();
+  $('#tgo').onclick=()=>{ const id=$('#tsel').value; startQuiz({units:[id],n:15,title:'תרגול: '+UMAP[id].name}); };
+  $('#tmem').onclick=()=>startMemory([$('#tsel').value]);
+  $('#topen').onclick=()=>{ const id=$('#tsel').value; startQuiz({units:[id],n:10,types:['open'],title:'שאלות פתוחות: '+UMAP[id].name}); };
+};
+VIEWS.more=function(){
+  const app=$('#app'); const st=S.settings;
+  const total=Object.values(S.q).reduce((s,x)=>s+x.n,0), corr=Object.values(S.q).reduce((s,x)=>s+x.c,0);
+  app.innerHTML=`<div class="card"><h2>📊 ההתקדמות שלי</h2>
+   <div class="row"><span class="pill olive">${total} תשובות</span><span class="pill rose">${total?Math.round(100*corr/total):0}% הצלחה</span><span class="pill">${Object.keys(S.q).length}/${BANK.length} שאלות נראו</span><span class="pill">${S.exams.length} מבחנים</span></div>
+   <h3>הצלחה לפי נושא</h3>${UNITS.map(u=>{const a=unitAcc(u.id);return `<div class="bar"><span class="l">${esc(u.name)}</span><span class="p"><span class="prog"><i style="width:${a.n?Math.round(a.acc*100):0}%"></i></span></span><span>${a.n?Math.round(a.acc*100)+'%':'–'}</span></div>`;}).join('')}</div>
+  <div class="card"><h2>📱 סנכרון בין הטלפון למחשב</h2><div class="muted">ההתקדמות נשמרת בכל מכשיר בנפרד. כדי להעביר: במכשיר אחד לחצי "העתיקי קוד", ובמכשיר השני הדביקי ולחצי "טעני".</div>
+   <div class="row" style="margin-top:8px"><button class="btn sm" id="exp">העתיקי קוד</button><button class="btn sm ghost" id="dl">שמירה כקובץ</button></div>
+   <textarea id="code" placeholder="הדביקי כאן קוד סנכרון..." style="margin-top:8px"></textarea>
+   <div class="row" style="margin-top:6px"><button class="btn sm olive" id="imp">טעני את הקוד</button></div></div>
+  <div class="card"><h2>⚙️ הגדרות</h2>
+   <label>שם<input type="text" id="nm" value="${esc(st.name)}"></label>
+   <div class="grid2" style="margin-top:8px"><label>מבחן ראשון<input type="date" id="e1" value="${st.exam1}"></label><label>מבחן שני<input type="date" id="e2" value="${st.exam2}"></label></div>
+   <div style="margin-top:8px"><label><input type="checkbox" id="fri" ${st.fri?'checked':''}> לומדת בשישי (10:00–15:00)</label><br><label><input type="checkbox" id="sat" ${st.sat?'checked':''}> לומדת בשבת בערב (18:00–22:00)</label></div>
+   <div class="row" style="margin-top:10px"><button class="btn sm" id="sv">שמירה</button><button class="btn sm ghost" id="rst">איפוס כל ההתקדמות</button></div></div>
+  <div class="muted center">נבנה באהבה ♥ למען נועה</div>`;
+  $('#sv').onclick=()=>{ st.name=$('#nm').value||'נועה'; st.exam1=$('#e1').value||st.exam1; st.exam2=$('#e2').value||st.exam2; st.fri=$('#fri').checked; st.sat=$('#sat').checked; save(); buildPlan(); render(); toast('נשמר והלו"ז עודכן'); };
+  $('#rst').onclick=()=>{ if(prompt('לאיפוס מלא הקלידי: איפוס')==='איפוס'){ S=defState(); save(); render(); } };
+  const code=()=>btoa(unescape(encodeURIComponent(JSON.stringify(S))));
+  $('#exp').onclick=async()=>{ const c=code(); $('#code').value=c; try{ await navigator.clipboard.writeText(c); toast('הקוד הועתק – הדביקי במכשיר השני'); }catch(e){ $('#code').select(); toast('סמני והעתיקי את הקוד'); } };
+  $('#dl').onclick=()=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([code()],{type:'text/plain'})); a.download='noa-mikraot-backup.txt'; a.click(); };
+  $('#imp').onclick=()=>{ try{ const o=JSON.parse(decodeURIComponent(escape(atob($('#code').value.trim())))); if(!o.settings) throw 0; S=Object.assign(defState(),o); save(); buildPlan(); render(); toast('ההתקדמות נטענה ✓'); }catch(e){ toast('הקוד לא תקין'); } };
+};
+
+/* ---------- quiz engine ---------- */
+function startSmart(){
+  const active=UNITS.filter(u=>ust(u.id).st>0).map(u=>u.id);
+  const units=active.length?active:UNITS.slice(0,4).map(u=>u.id);
+  startQuiz({units, n:15, title:'תרגול חכם'});
+}
+function startMistakes(){
+  const pool=BANK.filter(q=>{const s=S.q[q.id]; return s && s.b===0;}).sort((a,b)=>(S.q[b.id].l||0)-(S.q[a.id].l||0));
+  if(!pool.length){ toast('אין טעויות פתוחות – מעולה! 🎖️'); return; }
+  startQuiz({pool:pool.slice(0,20), n:20, ordered:true, title:'תיקון טעויות'});
+}
+function startQuiz(cfg){
+  let qs = cfg.pool ? (cfg.ordered?cfg.pool:cfg.pool.map(q=>[scoreForPick(q),q]).sort((a,b)=>b[0]-a[0]).map(x=>x[1])).slice(0,cfg.n) : selectQs(cfg.units, cfg.n, cfg);
+  if(!qs.length){ toast('אין שאלות מתאימות'); return; }
+  cur='quiz'; nav();
+  const st={qs, i:0, right:0, title:cfg.title};
+  showQ(st);
+}
+function showQ(st){
+  const app=$('#app'); const q=st.qs[st.i]; const u=UMAP[q.t];
+  if(!q){ return; }
+  let h=`<div class="card"><div class="top"><span>${esc(st.title)} • ${st.i+1}/${st.qs.length}</span><span>${q.real?'<span class="pill rose">⭐ נשאלה במבחן</span>':''}<span class="pill">${esc(u?u.name:'')}</span></span></div>
+  <div class="prog" style="margin:8px 0"><i style="width:${Math.round(100*st.i/st.qs.length)}%"></i></div><div class="q">${esc(q.q)}</div><div id="body"></div><div id="fb"></div>
+  <div class="row" style="margin-top:12px;justify-content:space-between"><button class="btn sm ghost" id="quit">יציאה</button><button class="btn" id="next" style="display:none">${st.i+1<st.qs.length?'לשאלה הבאה ←':'סיום'}</button></div></div>`;
+  app.innerHTML=h;
+  $('#quit').onclick=()=>finishQuiz(st,true);
+  $('#next').onclick=()=>{ st.i++; if(st.i>=st.qs.length) finishQuiz(st); else { showQ(st); window.scrollTo(0,0);} };
+  const done=(ok,extra='')=>{
+    record(q,ok); if(ok) st.right++;
+    $('#fb').innerHTML=`<div class="fb ${ok?'ok':'bad'}">${ok?'✅ נכון! '+praise():'❌ לא מדויק. התשובה הנכונה: <b>'+esc(answerText(q))+'</b>'}${extra}${q.x?`<div class="src">📖 מהחומר: ${esc(q.x)}</div>`:''}</div>`;
+    $('#next').style.display='';
+  };
+  renderAnswerUI(q, $('#body'), done, false);
+}
+function praise(){ return pick(['אלופה 🎖️','כל הכבוד ♥','בול!','מצוין, חיילת!','יפה מאוד 💪'],1)[0]; }
+function renderAnswerUI(q, el, done, examMode, prev){
+  const t=qtype(q);
+  if(t==='mc'){
+    const multi=q.ans.length>1; const order=q._ord || (q._ord=shuffle(q.opts.map((_,i)=>i)));
+    const sel=new Set(prev||[]);
+    el.innerHTML=(multi?'<div class="muted">בחרי '+q.ans.length+' תשובות</div>':'')+order.map(i=>`<button class="opt ${sel.has(i)?'sel':''}" data-i="${i}">${esc(q.opts[i])}</button>`).join('')+(multi&&!examMode?'<button class="btn sm" id="chk" style="margin-top:6px">בדיקה</button>':'');
+    const btns=[...el.querySelectorAll('.opt')];
+    const finish=()=>{ const ok=sel.size===q.ans.length && q.ans.every(i=>sel.has(i)); btns.forEach(b=>{ const i=+b.dataset.i; b.disabled=true; if(q.ans.includes(i)) b.classList.add('right'); else if(sel.has(i)) b.classList.add('wrong'); }); const c=$('#chk',el); if(c) c.remove(); done(ok); };
+    btns.forEach(b=>b.onclick=()=>{
+      const i=+b.dataset.i;
+      if(multi){ sel.has(i)?sel.delete(i):sel.add(i); b.classList.toggle('sel'); if(examMode) done([...sel]); }
+      else { sel.clear(); sel.add(i); btns.forEach(x=>x.classList.remove('sel')); b.classList.add('sel'); if(examMode) done([i]); else finish(); }
+    });
+    const c=$('#chk',el); if(c) c.onclick=finish;
+  } else if(t==='open'){
+    el.innerHTML=`<textarea placeholder="כתבי את התשובה שלך...">${esc(prev||'')}</textarea>`+(examMode?'':'<div class="row" style="margin-top:8px"><button class="btn sm" id="chk">בדיקה</button><button class="btn sm ghost" id="idk">לא יודעת – הראי לי</button></div>');
+    const ta=$('textarea',el);
+    if(examMode){ ta.oninput=()=>done(ta.value); return; }
+    const check=(given)=>{
+      const sim=similarity(given,q.a); const ok=sim>=0.5;
+      $('#chk',el).remove(); $('#idk',el).remove(); ta.disabled=true;
+      const extra = `<div style="margin-top:6px">התאמה לתשובת המודל: ${Math.round(sim*100)}%. ${sim>=0.5?'':'מילות מפתח שחסרו: '+esc(missing(given,q.a).join(', '))}</div>`+
+        `<div class="row" style="margin-top:8px"><button class="btn sm ghost" id="ovr">${ok?'בעצם טעיתי':'בעצם צדקתי'}</button></div>`;
+      done(ok, `<div style="margin-top:6px">תשובת המודל: <b>${esc(q.a)}</b></div>`+extra);
+      const o=$('#ovr'); if(o) o.onclick=()=>{ const s=S.q[q.id]; if(ok){ s.c--; s.b=0; s.d=Date.now(); } else { s.c++; s.b=Math.min(5,s.b+1); s.d=Date.now()+BOX_DAYS[s.b]*DAY; } save(); o.textContent='עודכן ✓'; o.disabled=true; };
+    };
+    $('#chk',el).onclick=()=>check(ta.value); $('#idk',el).onclick=()=>check('');
+  } else {
+    const items = prev || shuffle(q.order.map((_,i)=>i));
+    const draw=()=>{ el.innerHTML='<div class="muted">סדרי בעזרת החיצים</div>'+items.map((i,p)=>`<div class="ordr"><span class="n">${p+1}</span><span class="t">${esc(q.order[i])}</span><button data-u="${p}">▲</button><button data-d="${p}">▼</button></div>`).join('')+(examMode?'':'<button class="btn sm" id="chk" style="margin-top:6px">בדיקה</button>');
+      el.querySelectorAll('[data-u]').forEach(b=>b.onclick=()=>{ const p=+b.dataset.u; if(p>0){[items[p-1],items[p]]=[items[p],items[p-1]]; draw(); if(examMode) done(items.slice());} });
+      el.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{ const p=+b.dataset.d; if(p<items.length-1){[items[p+1],items[p]]=[items[p],items[p+1]]; draw(); if(examMode) done(items.slice());} });
+      const c=$('#chk',el); if(c) c.onclick=()=>{ const ok=items.every((v,p)=>v===p); el.querySelectorAll('button').forEach(b=>b.disabled=true); c.remove(); done(ok); };
+    };
+    draw(); if(examMode) done(items.slice());
+  }
+}
+function missing(given,model){ const a=toks(given); return [...toks(model)].filter(w=>!STOP.has(w)&&w.length>2&&!a.has(w)).slice(0,6); }
+function finishQuiz(st,early){
+  const n=early?st.i:st.qs.length; const pct=n?Math.round(100*st.right/n):0;
+  const wrongUnits={}; st.qs.slice(0,n).forEach(q=>{ const s=S.q[q.id]; if(s && s.b===0) wrongUnits[q.t]=(wrongUnits[q.t]||0)+1; });
+  const weak=Object.entries(wrongUnits).sort((a,b)=>b[1]-a[1]).slice(0,3);
+  cur='teacher'; nav();
+  $('#app').innerHTML=`<div class="card center"><h2 style="justify-content:center">${pct>=80?'🎖️ מצוין!':pct>=60?'💪 יפה, ממשיכים':'♥ זה בדיוק בשביל זה מתרגלים'}</h2><div class="big">${pct}%</div><div class="muted">${st.right} נכונות מתוך ${n}</div></div>
+  ${weak.length?`<div class="card"><h3>מה כדאי לחזק</h3>${weak.map(([u,c])=>`<div class="unit"><div class="nm">${esc(UMAP[u].name)}<small>${c} טעויות</small></div><button class="btn sm ghost" data-go="unit:${u}">לחומר</button></div>`).join('')}</div>`:''}
+  <div class="row" style="justify-content:center"><button class="btn" id="again">עוד סבב</button><button class="btn ghost" id="home">לדף הבית</button></div>`;
+  bindGo($('#app'));
+  $('#again').onclick=()=>startQuiz({units:[...new Set(st.qs.map(q=>q.t))], n:st.qs.length||15, title:st.title});
+  $('#home').onclick=()=>go('home');
+}
+
+/* ---------- full exam ---------- */
+function examSize(){
+  const ph=phase();
+  if(ph.p===3 || ph.left<=21) return {n:50,min:60,label:'מבחן מקראות מלא'};
+  if(ph.left<=35) return {n:35,min:42,label:'מבחן חלקי (35 שאלות)'};
+  return {n:25,min:30,label:'מבחן היכרות (25 שאלות)'};
+}
+function startExam(){
+  const es=examSize();
+  // התפלגות כמו במבחנים האמיתיים: כ־80% מקראות, כ־20% נשק / ע"ר / טופוגרפיה, ~15% שאלות פתוחות
+  const mk=UNITS.filter(u=>u.kind==='mikraot').map(u=>u.id), mil=UNITS.filter(u=>u.kind==='military').map(u=>u.id);
+  const nMil=Math.round(es.n*0.2), nOpen=Math.round(es.n*0.15), nMk=es.n-nMil;
+  const chosen=new Set(); const add=arr=>arr.forEach(q=>chosen.add(q));
+  const take=(pool,n)=>pool.filter(q=>!chosen.has(q)).map(q=>[scoreForPick(q),q]).sort((a,b)=>b[0]-a[0]).slice(0,n).map(x=>x[1]);
+  add(take(BANK.filter(q=>mk.includes(q.t)&&qtype(q)==='open'), nOpen));
+  // פיזור על כל השערים
+  const per=Math.max(1,Math.floor((nMk-nOpen)/mk.length));
+  mk.forEach(u=>add(take(BANK.filter(q=>q.t===u&&qtype(q)==='mc'),per)));
+  add(take(BANK.filter(q=>mk.includes(q.t)&&qtype(q)==='mc'), nMk-chosen.size));
+  add(take(BANK.filter(q=>q.t==='weapon'), Math.ceil(nMil*0.55)));
+  add(take(BANK.filter(q=>q.t==='firstaid'), Math.ceil(nMil*0.3)));
+  add(take(BANK.filter(q=>q.t==='topo'||q.t==='tahkir'), es.n-chosen.size));
+  const qs=shuffle([...chosen]).slice(0,es.n);
+  qs.forEach(q=>delete q._ord);
+  cur='exam'; nav();
+  const ex={qs, ans:{}, i:0, end:Date.now()+es.min*60000, label:es.label};
+  ex.timer=setInterval(()=>{ const t=$('#tmr'); if(!t){ clearInterval(ex.timer); return; } const left=ex.end-Date.now(); if(left<=0){ clearInterval(ex.timer); toast('הזמן נגמר – המבחן הוגש'); submitExam(ex); return; } t.textContent=Math.floor(left/60000)+':'+String(Math.floor(left%60000/1000)).padStart(2,'0'); },1000);
+  showExamQ(ex);
+}
+function showExamQ(ex){
+  const q=ex.qs[ex.i]; const answered=Object.keys(ex.ans).length;
+  $('#app').innerHTML=`<div class="card"><div class="top"><span>📝 ${esc(ex.label)} • שאלה ${ex.i+1}/${ex.qs.length}</span><span class="pill olive">⏱ <span id="tmr">--</span></span></div>
+  <div class="prog" style="margin:8px 0"><i style="width:${Math.round(100*answered/ex.qs.length)}%"></i></div>
+  <div class="q">${esc(q.q)}</div><div id="body"></div>
+  <div class="row" style="margin-top:12px;justify-content:space-between"><button class="btn sm ghost" id="prev" ${ex.i===0?'disabled':''}>→ הקודמת</button><span class="muted">נענו ${answered}</span><button class="btn sm ${ex.i+1===ex.qs.length?'olive':''}" id="nxt">${ex.i+1===ex.qs.length?'הגשה':'הבאה ←'}</button></div>
+  <div class="row" style="margin-top:10px;justify-content:center"><button class="btn sm ghost" id="sub">הגשת המבחן</button></div></div>`;
+  renderAnswerUI(q,$('#body'),val=>{ ex.ans[q.id]=val; },true,ex.ans[q.id]);
+  $('#prev').onclick=()=>{ ex.i--; showExamQ(ex); };
+  $('#nxt').onclick=()=>{ if(ex.i+1===ex.qs.length) confirmSubmit(ex); else { ex.i++; showExamQ(ex);} };
+  $('#sub').onclick=()=>confirmSubmit(ex);
+}
+function confirmSubmit(ex){ const un=ex.qs.length-Object.keys(ex.ans).length; if(un>0 && !confirm(`נשארו ${un} שאלות בלי תשובה. להגיש בכל זאת?`)) return; clearInterval(ex.timer); submitExam(ex); }
+function gradeQ(q,val){
+  const t=qtype(q);
+  if(val==null || val==='' ) return 0;
+  if(t==='mc'){ const s=new Set(val); if(q.ans.length===1) return s.has(q.ans[0])&&s.size===1?1:0; const hit=q.ans.filter(i=>s.has(i)).length, bad=[...s].filter(i=>!q.ans.includes(i)).length; return Math.max(0,(hit-bad)/q.ans.length); }
+  if(t==='open'){ const sim=similarity(val,q.a); return sim>=0.5?1:sim>=0.25?0.5:0; }
+  const right=val.filter((v,p)=>v===p).length; return right/val.length;
+}
+function submitExam(ex){
+  let pts=0; const byU={}; const wrong=[];
+  ex.qs.forEach(q=>{ const g=gradeQ(q,ex.ans[q.id]); pts+=g; byU[q.t]=byU[q.t]||{n:0,p:0}; byU[q.t].n++; byU[q.t].p+=g; record(q,g>=0.99); if(g<0.99) wrong.push({q,g,val:ex.ans[q.id]}); });
+  const score=Math.round(100*pts/ex.qs.length);
+  S.exams.push({date:Date.now(),score,n:ex.qs.length,byU:Object.fromEntries(Object.entries(byU).map(([k,v])=>[k,Math.round(100*v.p/v.n)]))});
+  const weakU=Object.entries(byU).map(([k,v])=>[k,v.p/v.n,v.n]).filter(x=>x[1]<0.7).sort((a,b)=>a[1]-b[1]);
+  weakU.slice(0,4).forEach(([k])=>S.rev[k]=1); save(); buildPlan();
+  const tips=[];
+  if(score>=85) tips.push('ציון מצוין! שמרי על הקצב עם חזרה מרווחת ומבחן מלא פעם בשבוע.');
+  else if(score>=70) tips.push('עברת יפה. כדי לקפוץ ל־85+ התמקדי בנושאים שמתחת ל־70% למטה – הם נוספו ללו"ז כימי חזרה.');
+  else tips.push('זה בדיוק הזמן לגלות פערים ולא ביום המבחן. הנושאים החלשים נוספו ללו"ז; התחילי מהחומר שלהם ואז תרגול של 15 שאלות לכל נושא.');
+  const openW=wrong.filter(w=>qtype(w.q)==='open').length; if(openW>=3) tips.push('בשאלות הפתוחות כדאי לכתוב את מילות המפתח (שם, שנה, מקום, מושג) – הבודק מחפש אותן.');
+  const realW=wrong.filter(w=>w.q.real).length; if(realW) tips.push(`טעית ב־${realW} שאלות שנשאלו במבחנים אמיתיים – תחזרי עליהן במיוחד, הן נוטות לחזור.`);
+  const unans=ex.qs.filter(q=>ex.ans[q.id]==null||ex.ans[q.id]==='').length; if(unans) tips.push(`${unans} שאלות נשארו בלי תשובה. במבחן תמיד עדיף לנחש – אין הורדת נקודות.`);
+  if(weakU.length && phase().left<=10) tips.push('המבחן קרוב: מומלץ להקדיש את סוף השבוע הקרוב להשלמות בנושאים החלשים.');
+  cur='teacher'; nav();
+  $('#app').innerHTML=`<div class="card center"><h2 style="justify-content:center">ציון המבחן</h2><div class="big">${score}</div><div class="muted">${ex.qs.length} שאלות • ${wrong.length} לתיקון</div></div>
+  <div class="card"><h3>💡 הצעות לשיפור</h3>${tips.map(t=>`<div class="alert info">${esc(t)}</div>`).join('')}</div>
+  <div class="card"><h3>לפי נושא</h3>${Object.entries(byU).sort((a,b)=>a[1].p/a[1].n-b[1].p/b[1].n).map(([k,v])=>{const p=Math.round(100*v.p/v.n);return `<div class="bar"><span class="l">${esc(UMAP[k].name)}</span><span class="p"><span class="prog"><i style="width:${p}%"></i></span></span><span>${p}%</span></div>`;}).join('')}</div>
+  <div class="card"><h3>תיקון טעויות</h3>${wrong.map(w=>`<div style="padding:10px 0;border-bottom:1px dashed #eadfd2"><b>${esc(w.q.q)}</b>${w.q.real?' <span class="pill rose">⭐ אמיתית</span>':''}<div class="muted">התשובה שלך: ${esc(fmtAns(w.q,w.val))}</div><div style="color:var(--ok)">✔ ${esc(answerText(w.q))}</div>${w.q.x?`<div class="src">📖 ${esc(w.q.x)}</div>`:''}</div>`).join('')||'<div class="muted">אין טעויות! 🎖️</div>'}</div>
+  <div class="row" style="justify-content:center"><button class="btn" id="fix">תרגול הטעויות עכשיו</button><button class="btn ghost" id="home">לדף הבית</button></div>`;
+  $('#fix').onclick=()=>startQuiz({pool:wrong.map(w=>w.q),n:wrong.length,ordered:true,title:'תיקון טעויות מהמבחן'});
+  $('#home').onclick=()=>go('home');
+  window.scrollTo(0,0);
+}
+function fmtAns(q,v){ if(v==null||v==='') return '(לא נענתה)'; const t=qtype(q); if(t==='mc') return v.map(i=>q.opts[i]).join(' / '); if(t==='open') return v; return v.map(i=>q.order[i]).join(' ← '); }
+
+/* ---------- memory game ---------- */
+function memPool(units){
+  let pool=BANK.filter(q=>q.opts && q.ans.length===1 && q.q.length<=80 && q.opts[q.ans[0]].length<=45);
+  if(units) pool=pool.filter(q=>units.includes(q.t));
+  else { const act=UNITS.filter(u=>ust(u.id).st>0).map(u=>u.id); if(act.length) pool=pool.filter(q=>act.includes(q.t)); }
+  return pool;
+}
+function startMemory(units){
+  const pool=memPool(units); if(pool.length<4){ toast('אין מספיק שאלות לנושא הזה'); return; }
+  const pairs=pool.map(q=>[scoreForPick(q),q]).sort((a,b)=>b[0]-a[0]).slice(0,6).map(x=>x[1]);
+  const cards=shuffle(pairs.flatMap(q=>[{q,side:'q',txt:q.q},{q,side:'a',txt:q.opts[q.ans[0]]}]));
+  cur='memory'; nav();
+  const g={cards, open:[], found:0, moves:0, t0:Date.now(), pairs};
+  $('#app').innerHTML=`<div class="card"><div class="top"><span>🃏 משחק זיכרון – מצאי לכל שאלה את התשובה שלה</span><span id="mv">0 מהלכים</span></div></div><div class="mem" id="mem">${cards.map((c,i)=>`<div class="mc" data-i="${i}"><div class="in"><div class="f">${c.side==='q'?'❓':'🎖️'}</div><div class="b ${c.side==='q'?'qq':''}">${esc(c.txt)}</div></div></div>`).join('')}</div>
+  <div class="row" style="justify-content:center;margin-top:12px"><button class="btn sm ghost" id="home">יציאה</button></div>`;
+  $('#home').onclick=()=>go('teacher');
+  const els=[...document.querySelectorAll('.mc')];
+  els.forEach(el=>el.onclick=()=>{
+    const i=+el.dataset.i; if(g.open.length>=2 || el.classList.contains('flip')) return;
+    el.classList.add('flip'); g.open.push(i);
+    if(g.open.length===2){
+      g.moves++; $('#mv').textContent=g.moves+' מהלכים';
+      const [a,b]=g.open; const ca=g.cards[a], cb=g.cards[b];
+      if(ca.q===cb.q && ca.side!==cb.side){ els[a].classList.add('done'); els[b].classList.add('done'); g.open=[]; g.found++; record(ca.q,true);
+        if(g.found===g.pairs.length){ const sec=Math.round((Date.now()-g.t0)/1000); setTimeout(()=>{ $('#app').insertAdjacentHTML('afterbegin',`<div class="card center"><h2 style="justify-content:center">🎉 כל הזוגות נמצאו!</h2><div class="muted">${g.moves} מהלכים • ${sec} שניות</div><div class="row" style="justify-content:center;margin-top:8px"><button class="btn" id="again">משחק נוסף</button></div></div>`); $('#again').onclick=()=>startMemory(units); window.scrollTo(0,0); },500); }
+      } else setTimeout(()=>{ els[a].classList.remove('flip'); els[b].classList.remove('flip'); g.open=[]; },1100);
+    }
+  });
+}
+
+/* ---------- flashcards ---------- */
+function startFlash(units){
+  let pool=BANK.filter(q=>!units||units.includes(q.t));
+  const due=pool.filter(q=>{const s=S.q[q.id]; return s&&s.d<=Date.now();});
+  let deck = due.length>=5 ? shuffle(due).slice(0,20) : pool.map(q=>[scoreForPick(q),q]).sort((a,b)=>b[0]-a[0]).slice(0,15).map(x=>x[1]);
+  cur='flash'; nav(); let i=0, known=0;
+  const show=()=>{
+    if(i>=deck.length){ $('#app').innerHTML=`<div class="card center"><h2 style="justify-content:center">⚡ סיימת את החבילה</h2><div class="big">${known}/${deck.length}</div><div class="muted">ידעת</div><div class="row" style="justify-content:center;margin-top:8px"><button class="btn" id="again">חבילה נוספת</button><button class="btn ghost" id="home">חזרה</button></div></div>`; $('#again').onclick=()=>startFlash(units); $('#home').onclick=()=>go('home'); return; }
+    const q=deck[i]; let flipped=false;
+    $('#app').innerHTML=`<div class="card"><div class="top"><span>⚡ כרטיסיות • ${i+1}/${deck.length}</span><span class="pill">${esc(UMAP[q.t].name)}</span></div>
+    <div class="flash" id="fc">${esc(q.q)}<br><br><span class="muted">(הקישי כדי לראות תשובה)</span></div>
+    <div class="row" id="rate" style="justify-content:center;margin-top:12px;visibility:hidden"><button class="btn olive" id="y">ידעתי ✓</button><button class="btn" id="n">לא ידעתי</button></div>
+    <div class="row" style="justify-content:center;margin-top:8px"><button class="btn sm ghost" id="home">יציאה</button></div></div>`;
+    $('#home').onclick=()=>go('home');
+    $('#fc').onclick=()=>{ if(flipped) return; flipped=true; $('#fc').innerHTML=`<div><div class="muted" style="font-weight:400">${esc(q.q)}</div><div style="margin-top:10px;color:var(--olive-dark)">${esc(answerText(q))}</div>${q.x?`<div class="src" style="font-weight:400">${esc(q.x)}</div>`:''}</div>`; $('#rate').style.visibility='visible'; };
+    $('#y').onclick=()=>{ record(q,true); known++; i++; show(); };
+    $('#n').onclick=()=>{ record(q,false); i++; show(); };
+  };
+  show();
+}
+
+/* ---------- boot ---------- */
+ensurePlan(); render();
+if('serviceWorker' in navigator && location.protocol==='https:'){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
+})();
