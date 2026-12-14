@@ -1077,5 +1077,5 @@ function bindCloud(root){
 ensurePlan(); render();
 cloudInit();
 window.__noa={parseTell,daySlots,windowsFor,generateReport,mastery,mergeStates,canon,S:()=>S,CL};
-if('serviceWorker' in navigator && location.protocol==='https:'){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
+if('serviceWorker' in navigator && (location.protocol==='https:'||location.hostname==='localhost')){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
 })();
