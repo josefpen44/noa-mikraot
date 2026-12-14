@@ -19,7 +19,11 @@ let S;
 try { S = Object.assign(defState(), JSON.parse(localStorage.getItem(KEY)||'{}')); }
 catch(e){ S = defState(); }
 S.settings = Object.assign(defState().settings, S.settings||{});
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
+function save(){ try{ S.saved=Date.now(); localStorage.setItem(KEY, JSON.stringify(S)); flashSaved(); }catch(e){} }
+let _sv; function flashSaved(){ const el=document.getElementById('saved'); if(!el) return; el.style.opacity=1; clearTimeout(_sv); _sv=setTimeout(()=>el.style.opacity=.55,900); }
+// שמירה קבועה: מבקש מהדפדפן לא למחוק את הנתונים, ומסנכרן בין לשוניות פתוחות
+try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(e){}
+window.addEventListener('storage', e=>{ if(e.key===KEY && e.newValue){ try{ S=Object.assign(defState(),JSON.parse(e.newValue)); if(!['quiz','exam','memory','flash'].includes(cur)) render(); else countdowns(); }catch(_){} } });
 
 /* ---------- helpers ---------- */
 const $ = (s,el=document)=>el.querySelector(s);
@@ -54,6 +58,7 @@ function record(q, ok){
   s.d = Date.now() + BOX_DAYS[s.b]*DAY;
   s.l = Date.now();
   logToday('q'); if(ok) logToday('c');
+  setTimeout(countdowns,0);
   // auto-suggest marking a unit as learned
   const a = unitAcc(q.t), u = ust(q.t);
   if(u.st<2 && a.n>=12 && a.acc>=0.8 && !u.sugg){ u.sugg=1; setTimeout(()=>toast('🎖️ 80%+ ב"'+UMAP[q.t].name+'" – אפשר לסמן כנלמד!'),400); }
@@ -72,12 +77,46 @@ function phase(now=new Date()){
 /* ---------- planner (rebuilt every day at 23:00) ---------- */
 function lastBoundary(now=new Date()){ const b=new Date(now); b.setHours(23,0,0,0); if(now<b) b.setDate(b.getDate()-1); return b.getTime(); }
 function planStart(now=new Date()){ return now.getHours()>=23 ? startOf(addDays(now,1)) : startOf(now); }
-function daySlots(d){
+/* ---------- זמני לימוד: חלון בסיס + חלונות קבועים + זמן נוסף חד-פעמי ---------- */
+const toMin = t => { const [h,m]=String(t).split(':').map(Number); return h*60+(m||0); };
+const LR = x => '\u2066'+x+'\u2069';
+const toHM = m => String(Math.floor(m/60)%24).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+function baseWindow(d){
   const w=d.getDay();
-  if(w<=4) return {type:'weekday', cap:1};
-  if(w===5) return S.settings.fri ? {type:'fri',cap:2} : {type:'off',cap:0};
-  return S.settings.sat ? {type:'sat',cap:1} : {type:'off',cap:0};
+  if(w<=4) return ['19:00','23:00'];
+  if(w===5) return S.settings.fri ? ['10:00','15:00'] : null;
+  return S.settings.sat ? ['18:00','22:00'] : null;
 }
+function windowsFor(d){
+  const k=dkey(d), w=d.getDay(), list=[];
+  const b=baseWindow(d); if(b) list.push({f:toMin(b[0]),t:toMin(b[1]),kind:'base'});
+  (S.settings.windows||[]).forEach(x=>{ if(x.d.includes(w)) list.push({f:toMin(x.f),t:toMin(x.t),kind:'fixed'}); });
+  (S.extra||[]).forEach(x=>{ if(x.date===k) list.push({f:toMin(x.f),t:toMin(x.t),kind:'extra'}); });
+  list.sort((a,b)=>a.f-b.f);
+  const out=[];
+  list.forEach(x=>{ if(x.t<=x.f) return; const l=out[out.length-1]; if(l && x.f<=l.t){ l.t=Math.max(l.t,x.t); if(x.kind!=='base') l.kind=x.kind; } else out.push({...x}); });
+  return out;
+}
+function daySlots(d){
+  const wins=windowsFor(d); const min=wins.reduce((s,x)=>s+(x.t-x.f),0);
+  const w=d.getDay(); const type = !min ? 'off' : (w<=4?'weekday':(w===5?'fri':'sat'));
+  const cap = !min ? 0 : Math.max(min>=90?1:0, Math.floor((min-30)/135));
+  const extraMin = wins.filter(x=>x.kind!=='base').reduce((s,x)=>s+(x.t-x.f),0);
+  return {type, cap, min, wins, extraMin};
+}
+const DUR={learn:75,practice:60,review:45,quiz:45,exam:75,weak:45,flash:15,extra:45,bigexam:0,rest:0};
+function assignTimes(dayObj){
+  const wins=windowsFor(parseD(dayObj.d)); if(!wins.length) return;
+  let wi=0, cur=wins[0].f+15; // 15 דק׳ ראשונות: חימום חזרה מרווחת
+  dayObj.warm=LR(toHM(wins[0].f)+'–'+toHM(wins[0].f+15));
+  dayObj.items.forEach(it=>{
+    const dur=DUR[it.k]||45; if(!dur) return;
+    while(wi<wins.length && cur+dur>wins[wi].t){ wi++; if(wi<wins.length) cur=wins[wi].f; }
+    if(wi>=wins.length) return;
+    it.tm=LR(toHM(cur)+'–'+toHM(cur+dur)); cur+=dur; if(it.k==='learn') cur+=15;
+  });
+}
+function winText(d){ return windowsFor(d).map(x=>LR(toHM(x.f)+'–'+toHM(x.t))+(x.kind==='extra'?' (נוסף)':x.kind==='fixed'?' (קבוע)':'')).join(' + ')||'אין זמן לימוד'; }
 function weakUnits(){
   return UNITS.map(u=>({u,a:unitAcc(u.id)})).filter(x=>x.a.n>=6 && x.a.acc<0.65).sort((a,b)=>a.a.acc-b.a.acc).map(x=>x.u);
 }
@@ -107,7 +146,7 @@ function buildPlan(now=new Date()){
       } else if(sl.type==='off'){
         items.push({k:'rest',t:'יום חופש – מנוחה ♥', m:''});
       } else {
-        let slots=sl.cap; if(behind && queue.length>1 && ratio>1.15){ if(sl.type==='weekday') slots=2; else if(sl.type==='fri') slots=4; else if(sl.type==='sat') slots=2; }
+        let slots=sl.cap; if(behind && queue.length>1 && ratio>1.15){ slots = sl.cap + (sl.type==='fri'?2:1); }
         const todays=[];
         // review day every ~4 new units if we have slack
         if(!behind && sinceReview>=4 && (rq.length||learnedPool.length) && sl.type!=='fri'){
@@ -121,6 +160,8 @@ function buildPlan(now=new Date()){
           const r = rq.length ? rq.shift() : (learnedPool.length? learnedPool[(ri++)%learnedPool.length] : null);
           if(r) items.push({k:'review',u:r,t:'חזרה וחיזוק: '+UMAP[r].name, m:'קריאה מהירה + 20 שאלות'});
         }
+        const used=30+items.filter(x=>x.k==='learn').length*135+items.filter(x=>x.k==='review').length*45;
+        if(sl.extraMin>0 && sl.min-used>=45){ const r = rq.length ? rq[0] : (learnedPool.length? learnedPool[(ri)%learnedPool.length] : null); items.push(r?{k:'review',u:r,t:'⏱️ זמן נוסף: חיזוק '+UMAP[r].name, m:'חזרה + 15 שאלות'}:{k:'extra',t:'⏱️ זמן נוסף: תרגול חכם',m:'15–20 שאלות'}); }
         if(sl.type==='sat' && dl<=24) items.push({k:'exam',t:'מבחן מלא של סוף שבוע', m:'וניתוח טעויות'});
         else if(sl.type==='sat' && dl>24) items.push({k:'quiz',t:'מבחן תרגול קצר על מה שנלמד השבוע', m:'25 שאלות'});
         items.push({k:'flash',t:'משחק זיכרון / כרטיסיות', m:'10–15 דק׳ לסיום הערב'});
@@ -152,7 +193,8 @@ function buildPlan(now=new Date()){
       else {
         const light = dl>21; // רענון קליל בהתחלה, מתגבר לקראת המבחן
         const u1=pool[i++%pool.length].id; items.push({k:'review',u:u1,t:'רענון: '+UMAP[u1].name,m:light?'20 דק׳ קריאה + 10 שאלות':'קריאה + 20 שאלות'});
-        if(!light || sl.type==='fri'){ const u2=pool[i++%pool.length].id; items.push({k:'review',u:u2,t:'רענון: '+UMAP[u2].name,m:'קריאה + 15 שאלות'}); }
+        if(!light || sl.type==='fri' || sl.extraMin>=45){ const u2=pool[i++%pool.length].id; items.push({k:'review',u:u2,t:(sl.extraMin>=45?'⏱️ ':'')+'רענון: '+UMAP[u2].name,m:'קריאה + 15 שאלות'}); }
+        if(sl.min>=300){ items.push({k:'quiz',t:'⏱️ מבחן רענון קצר (יש היום זמן נוסף)',m:'25 שאלות'}); }
         items.push({k:'flash',t:'כרטיסיות "חזרה מרווחת" – מה שהגיע זמנו',m:'10 דק׳'});
       }
       days.push({d:dkey(d),dl,type:sl.type,items});
@@ -164,6 +206,9 @@ function buildPlan(now=new Date()){
     recs.push({lv:'love',t:'סיימת את שני המבחנים! גאים בך ♥'});
   }
   const due=dueQs().length; if(due>=10) recs.push({lv:'info',t:`יש ${due} שאלות שהגיע הזמן לחזור עליהן (חזרה מרווחת). 10 דקות בכרטיסיות יספיקו.`});
+  days.forEach(assignTimes);
+  const ex=(S.extra||[]).filter(x=>x.date>=dkey(start)); const fx=S.settings.windows||[];
+  if(ex.length||fx.length){ const parts=[]; if(fx.length) parts.push(fx.length+' חלונות קבועים'); if(ex.length) parts.push(ex.length+' זמנים חד-פעמיים'); recs.push({lv:'love',t:'⏱️ הלו"ז כולל את הזמן הנוסף שעדכנת ('+parts.join(', ')+').'}); }
   S.plan={gen:Date.now(), days, recs}; save();
   return S.plan;
 }
@@ -210,7 +255,9 @@ function countdowns(){
   const now=new Date(); const e1=parseD(S.settings.exam1), e2=parseD(S.settings.exam2);
   const d1=daysBetween(now,e1), d2=daysBetween(now,e2);
   const pct=Math.round(100*doneCount()/UNITS.length);
-  $('#cds').innerHTML=`<div class="cd"><small>מבחן ראשון ${e1.getDate()}.${e1.getMonth()+1}</small><b>${d1>=0?d1:'✓'}</b> ${d1>=0?'ימים':''}</div><div class="cd"><small>מבחן שני ${e2.getDate()}.${e2.getMonth()+1}</small><b>${d2>=0?d2:'✓'}</b> ${d2>=0?'ימים':''}</div><div class="cd"><small>נושאים שנלמדו</small><b>${pct}%</b></div>`;
+  const lg=S.log[dkey(Date.now())]||{q:0,c:0}; const seen=Object.keys(S.q).length;
+  $('#cds').innerHTML=`<div class="cd"><small>מבחן ראשון ${e1.getDate()}.${e1.getMonth()+1}</small><b>${d1>=0?d1:'✓'}</b> ${d1>=0?'ימים':''}</div><div class="cd"><small>מבחן שני ${e2.getDate()}.${e2.getMonth()+1}</small><b>${d2>=0?d2:'✓'}</b> ${d2>=0?'ימים':''}</div><div class="cd"><small>נושאים שנלמדו</small><b>${pct}%</b></div>`+
+   `<div class="live"><span>היום: <b>${lg.q}</b> שאלות • <b>${lg.q?Math.round(100*lg.c/lg.q):0}%</b> הצלחה</span><span>מאגר: <b>${seen}</b>/${BANK.length} • <span id="saved" style="opacity:.55;transition:opacity .3s">💾 נשמר במכשיר</span></span><div class="prog" style="height:6px;margin-top:5px;background:rgba(255,255,255,.25)"><i style="width:${Math.round(100*seen/BANK.length)}%"></i></div></div>`;
 }
 function render(){ nav(); countdowns(); const v=VIEWS[cur]||VIEWS.home; $('#app').innerHTML=''; v(curArg); }
 
@@ -236,6 +283,7 @@ function bindGo(root){
     else if(k==='memory') startMemory();
     else if(k==='flash') startFlash();
     else if(k==='mistakes') startMistakes();
+    else if(k==='tellteacher') { go('teacher'); setTimeout(()=>{ const t=$('#tellbox'); if(t){ t.scrollIntoView({behavior:'smooth'}); t.focus(); } },100); }
     else go(k,a);
   });
 }
@@ -243,7 +291,6 @@ function bindGo(root){
 const VIEWS={};
 VIEWS.home=function(){
   const plan=ensurePlan(); const today=plan.days[0]; const app=$('#app');
-  const tm=timesFor(today?today.type:'off');
   const lg=S.log[dkey(Date.now())]||{q:0,c:0};
   let h=`<div class="card"><h2>${GREET()} ${esc(S.settings.name)} <span class="heart">♥</span></h2><div class="muted">${MOTTO[new Date().getDate()%MOTTO.length]}</div>
   <div class="row" style="margin-top:10px"><span class="pill olive">היום: ${lg.q} שאלות</span><span class="pill rose">${lg.q?Math.round(100*lg.c/lg.q):0}% הצלחה</span><span class="pill">${doneCount()}/${UNITS.length} נושאים</span></div></div>`;
@@ -251,9 +298,10 @@ VIEWS.home=function(){
   if(today){
     const isToday = today.d===dkey(Date.now());
     h+=`<div class="card"><h2>🗓️ ${isToday?'התוכנית להערב':'התוכנית למחר'} – ${fmtD(parseD(today.d))}</h2>`;
-    if(today.type==='weekday') h+=`<div class="muted">ימי א׳–ה׳: מ־19:00 ועד 23:00 לכל המאוחר</div>`;
-    h+=`<div class="slot"><div class="tm">${tm[0]}</div><div class="what">חימום – חזרה מרווחת<small>${dueQs().length} שאלות ממתינות לחזרה</small></div><div><button class="btn sm ghost" data-go="flash">כרטיסיות</button></div></div>`;
-    today.items.forEach((it,i)=>{ h+=`<div class="slot"><div class="tm">${tm[Math.min(i+1,4)]}</div><div class="what">${esc(it.t)}<small>${esc(it.m||'')}</small></div><div>${itemAction(it)}</div></div>`; });
+    h+=`<div class="muted">זמני לימוד: ${esc(winText(parseD(today.d)))}</div>
+    <div class="row" style="margin:8px 0"><button class="btn sm olive" id="moreTime">⏱️ התפנה לי זמן</button><button class="btn sm ghost" data-go="tellteacher">💬 ספרי למורה על שינוי קבוע</button></div>`;
+    if(today.warm) h+=`<div class="slot"><div class="tm">${today.warm}</div><div class="what">חימום – חזרה מרווחת<small>${dueQs().length} שאלות ממתינות לחזרה</small></div><div><button class="btn sm ghost" data-go="flash">כרטיסיות</button></div></div>`;
+    today.items.forEach((it,i)=>{ h+=`<div class="slot"><div class="tm">${it.tm||''}</div><div class="what">${esc(it.t)}<small>${esc(it.m||'')}</small></div><div>${itemAction(it)}</div></div>`; });
     h+=`</div>`;
   }
   h+=`<div class="card"><h2>🎖️ קיצורי דרך</h2><div class="grid2">
@@ -264,17 +312,20 @@ VIEWS.home=function(){
   h+=`<div class="muted center">הלו"ז מתעדכן אוטומטית כל יום ב־23:00 לפי ההתקדמות. עודכן לאחרונה: ${new Date(plan.gen).toLocaleString('he-IL',{weekday:'short',hour:'2-digit',minute:'2-digit'})}</div>`;
   app.innerHTML=h; bindGo(app);
   app.querySelectorAll('[data-go="quizsmart"]').forEach(b=>b.onclick=()=>startSmart());
+  const mt=$('#moreTime'); if(mt) mt.onclick=()=>openTimeForm({mode:'once'});
 };
 VIEWS.plan=function(){
   const plan=ensurePlan(); const app=$('#app'); const todayK=dkey(Date.now());
-  let h=`<div class="card"><h2>🗓️ הלו"ז המלא</h2><div class="muted">נבנה מחדש כל לילה ב־23:00 לפי מה שסימנת ולפי התוצאות בתרגולים. ימי א׳–ה׳: 19:00–23:00. ${S.settings.fri?'שישי: בוקר-צהריים. ':''}${S.settings.sat?'שבת: ערב.':''}</div>
-  <div class="row" style="margin-top:8px"><button class="btn sm ghost" id="rebuild">עדכני עכשיו</button></div></div>`;
+  let h=`<div class="card"><h2>🗓️ הלו"ז המלא</h2><div class="muted">נבנה מחדש כל לילה ב־23:00 לפי מה שסימנת ולפי התוצאות בתרגולים, ומיד כשמוסיפים זמן. ימי א׳–ה׳: 19:00–23:00. ${S.settings.fri?'שישי: 10:00–15:00. ':''}${S.settings.sat?'שבת: 18:00–22:00. ':''}${(S.settings.windows||[]).length?'+ חלונות קבועים שהוספת.':''}</div>
+  <div class="row" style="margin-top:8px"><button class="btn sm ghost" id="rebuild">עדכני עכשיו</button><button class="btn sm olive" id="moreTime">⏱️ התפנה לי זמן</button><button class="btn sm ghost" data-go="tellteacher">💬 חלון קבוע חדש</button></div></div>`;
   plan.recs.forEach(r=>h+=`<div class="alert ${r.lv}">${esc(r.t)}</div>`);
   plan.days.forEach(d=>{
     const cls = d.type==='exam'?'exam':(d.d===todayK?'today':'');
-    h+=`<div class="day ${cls}"><h4><span>${fmtD(parseD(d.d))}</span><span class="muted">${d.dl>0?d.dl+' ימים למבחן':''}</span></h4><ul>${d.items.map(it=>`<li>${esc(it.t)}</li>`).join('')}</ul></div>`;
+    const wt=d.type!=='exam'?winText(parseD(d.d)):'';
+    h+=`<div class="day ${cls}"><h4><span>${fmtD(parseD(d.d))}</span><span class="muted">${d.dl>0?d.dl+' ימים למבחן':''}</span></h4>${wt?`<div class="muted" style="font-size:12px">${esc(wt)}</div>`:''}<ul>${d.items.map(it=>`<li>${it.tm?`<b style="color:var(--olive)">${it.tm}</b> `:''}${esc(it.t)}</li>`).join('')}</ul></div>`;
   });
-  app.innerHTML=h; $('#rebuild').onclick=()=>{ buildPlan(); render(); toast('הלו"ז עודכן'); };
+  app.innerHTML=h; bindGo(app); $('#rebuild').onclick=()=>{ buildPlan(); render(); toast('הלו"ז עודכן'); };
+  $('#moreTime').onclick=()=>openTimeForm({mode:'once'});
 };
 VIEWS.topics=function(){
   const app=$('#app'); let h=`<div class="card"><h2>🎯 סימנון נושאים</h2><div class="muted">סמני לכל נושא: לא התחלתי / בלמידה / נלמד ✓. הלו"ז נבנה מחדש לפי הסימונים.</div>
@@ -304,7 +355,9 @@ VIEWS.unit=function(id){
 };
 VIEWS.teacher=function(){
   const app=$('#app'); const es=examSize();
-  let h=`<div class="card"><h2>🎖️ המורה של נועה</h2><div class="muted">כל השאלות מבוססות על חומרי המקראות ועל שאלות אמיתיות ממבחנים. המורה בוחרת שאלות לפי מה שהכי צריך תרגול, ואחרי כל טעות מראה את התשובה ואת המקור מהחומר.</div></div>
+  const tdy=daySlots(new Date()); const leftMin=minutesLeftToday();
+  let h=`<div class="card"><h2>🎖️ המורה של נועה</h2><div class="muted">כל השאלות מבוססות על חומרי המקראות ועל שאלות אמיתיות ממבחנים. המורה בוחרת שאלות לפי מה שהכי צריך תרגול, ואחרי כל טעות מראה את התשובה ואת המקור מהחומר.</div>
+  <div class="alert love" style="margin-top:10px">${teacherAdvice(tdy,leftMin)}</div></div>
   <div class="grid2">
    <div class="tile" id="t1"><span class="em">🧠</span><b>תרגול חכם</b><small>15 שאלות: חלשות, שהגיע זמנן ואמיתיות</small></div>
    <div class="tile" id="t2"><span class="em">📝</span><b>${es.label}</b><small>${es.n} שאלות • ${es.min} דק׳ • הגשה וציון</small></div>
@@ -315,10 +368,17 @@ VIEWS.teacher=function(){
   </div>
   <div class="card"><h3>תרגול לפי נושא</h3><select id="tsel">${UNITS.map(u=>`<option value="${u.id}">${esc(u.gate+' – '+u.name)}</option>`).join('')}</select>
   <div class="row" style="margin-top:8px"><button class="btn sm" id="tgo">תרגול</button><button class="btn sm ghost" id="tmem">זיכרון</button><button class="btn sm ghost" id="topen">שאלות פתוחות</button></div></div>`;
+  h+=`<div class="card" id="tellcard"><h3>💬 ספרי למורה על שינוי בזמנים</h3><div class="muted">למשל: "כל יום שלישי אני פנויה מ־16:00 עד 18:00", "היום התפנה לי מ־14 עד 17", "מחר יש לי 3 שעות מ־10", "בוטל החלון של שלישי". המורה תעדכן את הלו"ז, את שעות הערב ואת אורך התרגולים.</div>
+   <textarea id="tellbox" placeholder="כתבי למורה..." style="margin-top:8px;min-height:60px"></textarea>
+   <div class="row" style="margin-top:6px"><button class="btn sm" id="tellgo">שליחה למורה</button><button class="btn sm ghost" id="tellform">בחירה ידנית</button></div><div id="tellres"></div>
+   ${windowsList()}</div>`;
   if(S.exams.length){
     h+=`<div class="card"><h3>היסטוריית מבחנים</h3>${S.exams.slice(-8).reverse().map(e=>`<div class="bar"><span class="l">${new Date(e.date).toLocaleDateString('he-IL')} • ${e.n} שאלות</span><span class="p"><span class="prog"><i style="width:${e.score}%"></i></span></span><b>${e.score}</b></div>`).join('')}</div>`;
   }
   app.innerHTML=h;
+  $('#tellgo').onclick=()=>{ const r=parseTell($('#tellbox').value); if(!r){ $('#tellres').innerHTML='<div class="alert warn">לא הצלחתי להבין את הזמנים 🙈 נסי למשל: "כל שלישי מ־16:00 עד 18:00" או לחצי על "בחירה ידנית".</div>'; return; } if(r.remove){ removeFixedByDays(r.d); return; } openTimeForm(r); };
+  $('#tellform').onclick=()=>openTimeForm({mode:'fixed'});
+  bindWinList($('#app'));
   $('#t1').onclick=()=>startSmart(); $('#t2').onclick=()=>startExam(); $('#t3').onclick=()=>startMemory(); $('#t4').onclick=()=>startFlash(); $('#t5').onclick=()=>startQuiz({pool:BANK.filter(q=>q.real), n:20, title:'שאלות אמיתיות ממבחנים'}); $('#t6').onclick=()=>startMistakes();
   $('#tgo').onclick=()=>{ const id=$('#tsel').value; startQuiz({units:[id],n:15,title:'תרגול: '+UMAP[id].name}); };
   $('#tmem').onclick=()=>startMemory([$('#tsel').value]);
@@ -348,11 +408,116 @@ VIEWS.more=function(){
   $('#imp').onclick=()=>{ try{ const o=JSON.parse(decodeURIComponent(escape(atob($('#code').value.trim())))); if(!o.settings) throw 0; S=Object.assign(defState(),o); save(); buildPlan(); render(); toast('ההתקדמות נטענה ✓'); }catch(e){ toast('הקוד לא תקין'); } };
 };
 
+/* ---------- זמן נוסף וחלונות קבועים ("ספרי למורה") ---------- */
+function minutesLeftToday(){
+  const now=new Date(), nm=now.getHours()*60+now.getMinutes();
+  return windowsFor(now).reduce((s,x)=>s+Math.max(0, x.t-Math.max(x.f,nm)),0);
+}
+function teacherAdvice(tdy,left){
+  const ph=phase(); const es=examSize();
+  if(!tdy.min) return 'היום אין זמן לימוד מתוכנן – מנוחה זה גם חלק מהאימון ♥. התפנה לך זמן? לחצי "התפנה לי זמן" בדף הבית.';
+  if(left<=0) return `זמני הלימוד של היום (${winText(new Date())}) כבר עברו. אם יש לך עוד קצת כוח – 10 כרטיסיות לפני השינה יעשו פלאים.`;
+  let t=`נשארו לך היום כ־${left} דקות לימוד (${winText(new Date())}). `;
+  if(left>=es.min+15 && ph.left<=35) t+=`זה מספיק למבחן מלא (${es.n} שאלות) – מומלץ!`;
+  else if(left>=120) t+='הצעה: נושא חדש + 25 שאלות תרגול חכם + משחק זיכרון.';
+  else if(left>=60) t+='הצעה: 15 שאלות תרגול חכם ואז כרטיסיות.';
+  else t+='הצעה: 10 שאלות קצרות או סבב כרטיסיות.';
+  if(tdy.extraMin) t+=` ⏱️ כולל ${tdy.extraMin} דק׳ זמן נוסף שהוספת – הלו"ז של היום כבר מנצל אותן.`;
+  return t;
+}
+const DN=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'];
+function windowsList(){
+  const fx=S.settings.windows||[], ex=(S.extra||[]).filter(x=>x.date>=dkey(Date.now()));
+  if(!fx.length && !ex.length) return '';
+  return `<h3 style="margin-top:14px">הזמנים שהוספת</h3>`+
+    fx.map(x=>`<div class="unit"><div class="nm">🔁 קבוע: כל ${x.d.map(i=>DN[i]).join(', ')} • ${LR(x.f+'–'+x.t)}</div><button class="btn sm ghost" data-delw="${x.id}">הסרה</button></div>`).join('')+
+    ex.map(x=>`<div class="unit"><div class="nm">⏱️ חד-פעמי: ${fmtD(parseD(x.date))} • ${LR(x.f+'–'+x.t)}</div><button class="btn sm ghost" data-dele="${x.id}">הסרה</button></div>`).join('');
+}
+function bindWinList(root){
+  root.querySelectorAll('[data-delw]').forEach(b=>b.onclick=()=>{ const before=snapshot(); S.settings.windows=(S.settings.windows||[]).filter(x=>x.id!=b.dataset.delw); save(); buildPlan(); render(); toast('החלון הוסר והלו"ז עודכן'); });
+  root.querySelectorAll('[data-dele]').forEach(b=>b.onclick=()=>{ S.extra=(S.extra||[]).filter(x=>x.id!=b.dataset.dele); save(); buildPlan(); render(); toast('הזמן הוסר והלו"ז עודכן'); });
+}
+function removeFixedByDays(days){
+  const before=(S.settings.windows||[]).length;
+  S.settings.windows=(S.settings.windows||[]).filter(x=>!x.d.some(d=>days.includes(d)));
+  const n=before-S.settings.windows.length; save(); buildPlan(); render();
+  setTimeout(()=>{ const r=$('#tellres'); if(r) r.innerHTML=`<div class="alert ${n?'love':'warn'}">${n?`🎖️ המורה: הסרתי ${n} חלון/ות קבוע/ים ועדכנתי את הלו"ז.`:'לא מצאתי חלון קבוע ביום הזה.'}</div>`; },50);
+}
+/* פענוח טקסט חופשי בעברית: ימים, שעות, היום/מחר, קבוע/חד-פעמי */
+function parseTell(txt){
+  if(!txt||!txt.trim()) return null;
+  let t=' '+txt.replace(/[״"']/g,'').replace(/[–—]/g,'-')+' ';
+  const days=[]; const names=[['ראשון',0],['שני',1],['שלישי',2],['רביעי',3],['חמישי',4],['שישי',5],['שבת',6]];
+  names.forEach(([n,i])=>{ if(new RegExp('(^|[\\s,ו]|ב|יום\\s)'+n+'(?![א-ת])').test(t) && !(n==='שני'&&/שני\s*(חלונות|שעות|ימים)/.test(t))) days.push(i); });
+  if(/כל הימים|כל (?:יום|ערב)(?!\s*(?:ב?ראשון|ב?שני|ב?שלישי|ב?רביעי|ב?חמישי|ב?שישי|ב?שבת))/.test(t)) days.push(0,1,2,3,4,5,6);
+  if(/סופ?ש|סוף שבוע|סוף השבוע/.test(t)) days.push(5,6);
+  const ud=[...new Set(days)].sort();
+  if(/בוטל|ביטול|לבטל|כבר לא פנויה|תסיר|הסר/.test(t) && ud.length) return {remove:true,d:ud};
+  const fixed=/כל |קבוע|בכל|מעכשיו והלאה|כל שבוע/.test(t);
+  let f=null,to=null;
+  const m=t.match(/(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|עד|ל-?)\s*(\d{1,2})(?:[:.](\d{2}))?/);
+  const fix=h=>{ h=+h; if(h<8) h+=12; return h; };
+  if(m){ f=fix(m[1])*60+(+m[2]||0); to=fix(m[3])*60+(+m[4]||0); if(to<=f) to+=12*60; }
+  else {
+    const st=t.match(/(?:מ-?|משעה\s*|בשעה\s*|מה-?)\s*(\d{1,2})(?:[:.](\d{2}))?/);
+    let dur=120; const dm=t.match(/(\d+(?:\.\d)?)\s*שעות/); if(dm) dur=Math.round(parseFloat(dm[1])*60); else if(/שעתיים/.test(t)) dur=120; else if(/שעה וחצי/.test(t)) dur=90; else if(/חצי שעה/.test(t)) dur=30; else if(/\sשעה\s/.test(t)) dur=60;
+    const dmin=t.match(/(\d+)\s*דקות/); if(dmin) dur=+dmin[1];
+    if(st){ f=fix(st[1])*60+(+st[2]||0); to=f+dur; }
+    else if(/עכשיו|כרגע/.test(t)||dm||dmin||/שעתיים|שעה/.test(t)){ const n=new Date(); f=Math.ceil((n.getHours()*60+n.getMinutes())/15)*15; to=f+dur; }
+  }
+  if(f==null) return null;
+  to=Math.min(to,24*60-1);
+  if(fixed && ud.length) return {mode:'fixed', d:ud, f:toHM(f), t:toHM(to)};
+  let date=startOf(new Date());
+  if(/מחרתיים/.test(t)) date=addDays(date,2); else if(/מחר/.test(t)) date=addDays(date,1);
+  else if(ud.length){ let x=new Date(date); for(let i=0;i<7;i++){ if(x.getDay()===ud[0]) break; x=addDays(x,1);} date=x; }
+  const dm2=t.match(/(\d{1,2})[./](\d{1,2})(?![:\d])/); if(dm2 && !(m && dm2.index>=m.index && dm2.index<m.index+m[0].length)){ const y=new Date().getFullYear(); let d=new Date(y,+dm2[2]-1,+dm2[1]); if(d<startOf(new Date())) d=new Date(y+1,+dm2[2]-1,+dm2[1]); date=d; }
+  return {mode:'once', date:dkey(date), f:toHM(f), t:toHM(to)};
+}
+function snapshot(){
+  const p=S.plan||buildPlan(); const learnDays=p.days.filter(d=>d.items.some(i=>i.k==='learn'));
+  const last=learnDays.length?learnDays[learnDays.length-1].d:null;
+  return {last, reviews:p.days.reduce((s,d)=>s+d.items.filter(i=>i.k==='review').length,0), exams:p.days.reduce((s,d)=>s+d.items.filter(i=>i.k==='exam').length,0), behind:p.recs.some(r=>r.t.includes('פיגור'))};
+}
+function openTimeForm(pre){
+  pre=pre||{}; const mode=pre.mode||'once';
+  const n=new Date(); const f0=pre.f||toHM(Math.min(22*60,Math.ceil((n.getHours()*60+n.getMinutes())/30)*30)); const t0=pre.t||toHM(Math.min(23*60+30,toMin(f0)+120));
+  const date0=pre.date||dkey(n); const d0=pre.d||[n.getDay()];
+  const ov=document.createElement('div'); ov.className='modal';
+  ov.innerHTML=`<div class="sheet"><h2>⏱️ ${mode==='fixed'?'חלון זמן קבוע חדש':'התפנה לי זמן'}</h2>
+   <div class="seg" style="margin:6px 0 10px;width:max-content"><button data-m="once" class="${mode==='once'?'on1':''}">חד-פעמי</button><button data-m="fixed" class="${mode==='fixed'?'on2':''}">קבוע כל שבוע</button></div>
+   <div id="fOnce" style="display:${mode==='once'?'':'none'}"><label>תאריך<input type="date" id="fDate" value="${date0}"></label></div>
+   <div id="fFixed" style="display:${mode==='fixed'?'':'none'}"><div class="muted">באילו ימים?</div><div class="row" id="fDays">${DN.map((x,i)=>`<button class="btn sm ${d0.includes(i)?'olive':'ghost'}" data-dd="${i}">${x}</button>`).join('')}</div></div>
+   <div class="grid2" style="margin-top:8px"><label>משעה<input type="time" id="fF" value="${f0}"></label><label>עד שעה<input type="time" id="fT" value="${t0}"></label></div>
+   <div class="row" style="margin-top:12px;justify-content:space-between"><button class="btn ghost" id="fX">ביטול</button><button class="btn" id="fOk">עדכני את הלו"ז</button></div></div>`;
+  document.body.appendChild(ov);
+  let m=mode; const sel=new Set(d0);
+  ov.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{ m=b.dataset.m; ov.querySelectorAll('[data-m]').forEach(x=>x.className=''); b.className=m==='once'?'on1':'on2'; $('#fOnce',ov).style.display=m==='once'?'':'none'; $('#fFixed',ov).style.display=m==='fixed'?'':'none'; $('h2',ov).textContent=m==='fixed'?'⏱️ חלון זמן קבוע חדש':'⏱️ התפנה לי זמן'; });
+  ov.querySelectorAll('[data-dd]').forEach(b=>b.onclick=()=>{ const i=+b.dataset.dd; sel.has(i)?sel.delete(i):sel.add(i); b.className='btn sm '+(sel.has(i)?'olive':'ghost'); });
+  $('#fX',ov).onclick=()=>ov.remove(); ov.onclick=e=>{ if(e.target===ov) ov.remove(); };
+  $('#fOk',ov).onclick=()=>{
+    const f=$('#fF',ov).value, t=$('#fT',ov).value; if(!f||!t||toMin(t)<=toMin(f)){ toast('בדקי את השעות'); return; }
+    const before=snapshot(); const id=Date.now();
+    if(m==='fixed'){ if(!sel.size){ toast('בחרי לפחות יום אחד'); return; } S.settings.windows=(S.settings.windows||[]).concat([{id,d:[...sel].sort(),f,t}]); }
+    else { S.extra=(S.extra||[]).concat([{id,date:$('#fDate',ov).value||dkey(new Date()),f,t}]); }
+    save(); buildPlan(); const after=snapshot(); ov.remove();
+    const mins=toMin(t)-toMin(f);
+    let msg=`🎖️ המורה: מעולה! ${m==='fixed'?`הוספתי חלון קבוע של ${mins} דק׳ בכל ${[...sel].sort().map(i=>DN[i]).join(', ')}`:`הוספתי ${mins} דק׳ ב${fmtD(parseD($('#fDate',ov).value||dkey(new Date())))}`} (${LR(f+'–'+t)}). `;
+    if(before.last && after.last && after.last<before.last) msg+=`בזכות זה סיום כל הנושאים הוקדם ל־${fmtD(parseD(after.last))} (במקום ${fmtD(parseD(before.last))}). `;
+    if(after.reviews>before.reviews) msg+=`נוספו ${after.reviews-before.reviews} מפגשי חזרה וחיזוק. `;
+    if(before.behind && !after.behind) msg+='והפיגור נסגר! ♥ ';
+    msg+='הלו"ז, שעות הערב ואורך התרגולים עודכנו.';
+    S.lastTeacherMsg=msg; save(); render(); toast('הלו"ז עודכן לפי הזמן החדש ✓');
+    setTimeout(()=>{ const r=$('#tellres'); if(r) r.innerHTML=`<div class="alert love">${esc(msg)}</div>`; else { $('#app').insertAdjacentHTML('afterbegin',`<div class="alert love">${esc(msg)}</div>`); } },60);
+  };
+}
+
 /* ---------- quiz engine ---------- */
 function startSmart(){
   const active=UNITS.filter(u=>ust(u.id).st>0).map(u=>u.id);
   const units=active.length?active:UNITS.slice(0,4).map(u=>u.id);
-  startQuiz({units, n:15, title:'תרגול חכם'});
+  const lm=minutesLeftToday(); const n = lm>=150?25 : lm>=60?15 : lm>0?10 : 15;
+  startQuiz({units, n, title:'תרגול חכם'});
 }
 function startMistakes(){
   const pool=BANK.filter(q=>{const s=S.q[q.id]; return s && s.b===0;}).sort((a,b)=>(S.q[b.id].l||0)-(S.q[a.id].l||0));
@@ -369,7 +534,7 @@ function startQuiz(cfg){
 function showQ(st){
   const app=$('#app'); const q=st.qs[st.i]; const u=UMAP[q.t];
   if(!q){ return; }
-  let h=`<div class="card"><div class="top"><span>${esc(st.title)} • ${st.i+1}/${st.qs.length}</span><span>${q.real?'<span class="pill rose">⭐ נשאלה במבחן</span>':''}<span class="pill">${esc(u?u.name:'')}</span></span></div>
+  let h=`<div class="card"><div class="top"><span>${esc(st.title)} • ${st.i+1}/${st.qs.length} • <b style="color:var(--ok)">✓ ${st.right}</b></span><span>${q.real?'<span class="pill rose">⭐ נשאלה במבחן</span>':''}<span class="pill">${esc(u?u.name:'')}</span></span></div>
   <div class="prog" style="margin:8px 0"><i style="width:${Math.round(100*st.i/st.qs.length)}%"></i></div><div class="q">${esc(q.q)}</div><div id="body"></div><div id="fb"></div>
   <div class="row" style="margin-top:12px;justify-content:space-between"><button class="btn sm ghost" id="quit">יציאה</button><button class="btn" id="next" style="display:none">${st.i+1<st.qs.length?'לשאלה הבאה ←':'סיום'}</button></div></div>`;
   app.innerHTML=h;
@@ -563,5 +728,6 @@ function startFlash(units){
 
 /* ---------- boot ---------- */
 ensurePlan(); render();
+window.__noa={parseTell,daySlots,windowsFor};
 if('serviceWorker' in navigator && location.protocol==='https:'){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
 })();
