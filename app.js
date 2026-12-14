@@ -109,14 +109,20 @@ function windowsFor(d){
   list.sort((a,b)=>a.f-b.f);
   const out=[];
   list.forEach(x=>{ if(x.t<=x.f) return; const l=out[out.length-1]; if(l && x.f<=l.t){ l.t=Math.max(l.t,x.t); if(x.kind!=='base') l.kind=x.kind; } else out.push({...x}); });
-  return out;
+  // זמנים שבהם נועה אמרה שהיא לא יכולה ללמוד – יורדים מהחלונות
+  const bl=(S.blocks||[]).filter(b=>b.date===k);
+  if(bl.some(b=>!b.f)) return [];
+  let res=out;
+  bl.forEach(b=>{ const bf=toMin(b.f), bt=toMin(b.t); const nx=[]; res.forEach(w=>{ if(bt<=w.f||bf>=w.t){ nx.push(w); return; } if(bf>w.f) nx.push({...w,t:bf}); if(bt<w.t) nx.push({...w,f:bt}); }); res=nx; });
+  return res.filter(w=>w.t-w.f>=20);
 }
+function isBlocked(d){ const k=dkey(d); return (S.blocks||[]).some(b=>b.date===k); }
 function daySlots(d){
   const wins=windowsFor(d); const min=wins.reduce((s,x)=>s+(x.t-x.f),0);
   const w=d.getDay(); const type = !min ? 'off' : (w<=4?'weekday':(w===5?'fri':'sat'));
   const cap = !min ? 0 : Math.max(min>=90?1:0, Math.floor((min-30)/135));
   const extraMin = wins.filter(x=>x.kind!=='base').reduce((s,x)=>s+(x.t-x.f),0);
-  return {type, cap, min, wins, extraMin};
+  return {type, cap, min, wins, extraMin, blocked:isBlocked(d)};
 }
 const DUR={drill:30,learn:75,practice:60,review:45,quiz:45,exam:75,weak:45,flash:15,extra:45,bigexam:0,rest:0};
 function assignTimes(dayObj){
@@ -166,7 +172,9 @@ function buildPlan(now=new Date()){
     const learnedPool=[...learned];
     for(let d=new Date(start); d<e1; d=addDays(d,1)){
       const dl=daysBetween(d,e1); const sl=daySlots(d); const items=[];
-      if(dl<=3){
+      if(sl.type==='off' && sl.blocked){
+        items.push({k:'rest',t:'🚫 לא פנויה – הלו"ז הותאם',m:'המשימות של היום עברו לימים אחרים'});
+      } else if(dl<=3){
         items.push({k:'exam',t:'מבחן מלא (סימולציה)', m:'שעה ורבע, בתנאי מבחן אמיתיים'});
         items.push({k:'weak',t:'תיקון טעויות מהמבחן + נושאים חלשים', m:'מסך "המורה" → טעויות'});
         items.push({k:'flash',t:'כרטיסיות זיכרון – חזרה מהירה', m:'15 דק׳'});
@@ -215,7 +223,8 @@ function buildPlan(now=new Date()){
     let i=0;
     for(let d=new Date(start); d<e2; d=addDays(d,1)){
       const dl=daysBetween(d,e2); const sl=daySlots(d); const items=[];
-      if(dl<=3){ items.push({k:'exam',t:'מבחן מלא (סימולציה)',m:''}); items.push({k:'weak',t:'תיקון טעויות ונושאים חלשים',m:''}); }
+      if(sl.type==='off' && sl.blocked){ items.push({k:'rest',t:'🚫 לא פנויה – הלו"ז הותאם',m:''}); }
+      else if(dl<=3){ items.push({k:'exam',t:'מבחן מלא (סימולציה)',m:''}); items.push({k:'weak',t:'תיקון טעויות ונושאים חלשים',m:''}); }
       else if(sl.type==='off'){ items.push({k:'rest',t:'יום חופש ♥',m:''}); }
       else if(sl.type==='sat'){ items.push({k:(dl<=21?'exam':'quiz'),t:dl<=21?'מבחן מלא שבועי':'מבחן רענון קצר',m:'וניתוח טעויות'}); addTeacherItems(d,items,sl); }
       else {
@@ -335,7 +344,7 @@ VIEWS.home=function(){
     const isToday = today.d===dkey(Date.now());
     h+=`<div class="card"><h2>🗓️ ${isToday?'התוכנית להערב':'התוכנית למחר'} – ${fmtD(parseD(today.d))}</h2>`;
     h+=`<div class="muted">זמני לימוד: ${esc(winText(parseD(today.d)))}</div>
-    <div class="row" style="margin:8px 0"><button class="btn sm olive" id="moreTime">⏱️ התפנה לי זמן</button><button class="btn sm ghost" data-go="tellteacher">💬 ספרי למורה על שינוי קבוע</button></div>`;
+    <div class="row" style="margin:8px 0"><button class="btn sm olive" id="moreTime">⏱️ התפנה לי זמן</button><button class="btn sm ghost" id="noTime">🚫 לא יכולה ללמוד</button><button class="btn sm ghost" data-go="tellteacher">💬 ספרי למורה</button></div>`;
     if(today.warm) h+=`<div class="slot"><div class="tm">${today.warm}</div><div class="what">חימום – חזרה מרווחת<small>${dueQs().length} שאלות ממתינות לחזרה</small></div><div><button class="btn sm ghost" data-go="flash">כרטיסיות</button></div></div>`;
     today.items.forEach((it,i)=>{ h+=`<div class="slot"><div class="tm">${it.tm||''}</div><div class="what">${esc(it.t)}<small>${esc(it.m||'')}</small></div><div>${itemAction(it)}</div></div>`; });
     h+=`</div>`;
@@ -349,11 +358,12 @@ VIEWS.home=function(){
   app.innerHTML=h; bindGo(app); bindCloud(app);
   app.querySelectorAll('[data-go="quizsmart"]').forEach(b=>b.onclick=()=>startSmart());
   const mt=$('#moreTime'); if(mt) mt.onclick=()=>openTimeForm({mode:'once'});
+  const nt=$('#noTime'); if(nt) nt.onclick=()=>openBlockForm({});
 };
 VIEWS.plan=function(){
   const plan=ensurePlan(); const app=$('#app'); const todayK=dkey(Date.now());
   let h=`<div class="card"><h2>🗓️ הלו"ז המלא</h2><div class="muted">נבנה מחדש כל לילה ב־23:00 לפי מה שסימנת ולפי התוצאות בתרגולים, ומיד כשמוסיפים זמן. ימי א׳–ה׳: 19:00–23:00. ${S.settings.fri?'שישי: 10:00–15:00. ':''}${S.settings.sat?'שבת: 18:00–22:00. ':''}${(S.settings.windows||[]).length?'+ חלונות קבועים שהוספת.':''}</div>
-  <div class="row" style="margin-top:8px"><button class="btn sm ghost" id="rebuild">עדכני עכשיו</button><button class="btn sm olive" id="moreTime">⏱️ התפנה לי זמן</button><button class="btn sm ghost" data-go="tellteacher">💬 חלון קבוע חדש</button></div></div>`;
+  <div class="row" style="margin-top:8px"><button class="btn sm ghost" id="rebuild">עדכני עכשיו</button><button class="btn sm olive" id="moreTime">⏱️ התפנה לי זמן</button><button class="btn sm ghost" id="noTime">🚫 לא יכולה ללמוד</button><button class="btn sm ghost" data-go="tellteacher">💬 חלון קבוע חדש</button></div></div>`;
   h+=cloudPromptHTML();
   plan.recs.forEach(r=>h+=`<div class="alert ${r.lv}">${esc(r.t)}</div>`);
   plan.days.forEach(d=>{
@@ -362,7 +372,7 @@ VIEWS.plan=function(){
     h+=`<div class="day ${cls}"><h4><span>${fmtD(parseD(d.d))}</span><span class="muted">${d.dl>0?d.dl+' ימים למבחן':''}</span></h4>${wt?`<div class="muted" style="font-size:12px">${esc(wt)}</div>`:''}<ul>${d.items.map(it=>`<li>${it.tm?`<b style="color:var(--olive)">${it.tm}</b> `:''}${esc(it.t)}</li>`).join('')}</ul></div>`;
   });
   app.innerHTML=h; bindGo(app); $('#rebuild').onclick=()=>{ buildPlan(); render(); toast('הלו"ז עודכן'); };
-  $('#moreTime').onclick=()=>openTimeForm({mode:'once'});
+  $('#moreTime').onclick=()=>openTimeForm({mode:'once'}); $('#noTime').onclick=()=>openBlockForm({});
 };
 VIEWS.topics=function(){
   const app=$('#app'); let h=`<div class="card"><h2>🎯 סימנון נושאים</h2><div class="muted">סמני לכל נושא: לא התחלתי / בלמידה / נלמד ✓. הלו"ז נבנה מחדש לפי הסימונים.</div>
@@ -430,7 +440,7 @@ VIEWS.teacher=function(){
     h+=`<div class="card"><h3>היסטוריית מבחנים</h3>${S.exams.slice(-8).reverse().map(e=>`<div class="bar"><span class="l">${new Date(e.date).toLocaleDateString('he-IL')} • ${e.n} שאלות</span><span class="p"><span class="prog"><i style="width:${e.score}%"></i></span></span><b>${e.score}</b></div>`).join('')}</div>`;
   }
   app.innerHTML=h;
-  $('#tellgo').onclick=()=>{ const r=parseTell($('#tellbox').value); if(!r){ $('#tellres').innerHTML='<div class="alert warn">לא הצלחתי להבין את הזמנים 🙈 נסי למשל: "כל שלישי מ־16:00 עד 18:00" או לחצי על "בחירה ידנית".</div>'; return; } if(r.remove){ removeFixedByDays(r.d); return; } openTimeForm(r); };
+  $('#tellgo').onclick=()=>{ const r=parseTell($('#tellbox').value); if(!r){ $('#tellres').innerHTML='<div class="alert warn">לא הצלחתי להבין את הזמנים 🙈 נסי למשל: "כל שלישי מ־16:00 עד 18:00" או לחצי על "בחירה ידנית".</div>'; return; } if(r.remove){ removeFixedByDays(r.d); return; } if(r.mode==='block'){ openBlockForm(r); return; } openTimeForm(r); };
   $('#tellform').onclick=()=>openTimeForm({mode:'fixed'});
   const orp=$('#openRep'); if(orp) orp.onclick=()=>go('report',lastRep.id);
   $('#newRep').onclick=()=>{ if(totalAnswers()<10){ toast('צריך לפחות 10 תשובות כדי שהמורה תוכל להעריך'); return; } const r=generateReport(true); go('report',r.id); };
@@ -624,14 +634,16 @@ function teacherAdvice(tdy,left){
 }
 const DN=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'];
 function windowsList(){
-  const fx=S.settings.windows||[], ex=(S.extra||[]).filter(x=>x.date>=dkey(Date.now()));
-  if(!fx.length && !ex.length) return '';
+  const fx=S.settings.windows||[], ex=(S.extra||[]).filter(x=>x.date>=dkey(Date.now())), bl=(S.blocks||[]).filter(x=>x.date>=dkey(Date.now())).sort((a,b)=>a.date<b.date?-1:1);
+  if(!fx.length && !ex.length && !bl.length) return '';
   return `<h3 style="margin-top:14px">הזמנים שהוספת</h3>`+
     fx.map(x=>`<div class="unit"><div class="nm">🔁 קבוע: כל ${x.d.map(i=>DN[i]).join(', ')} • ${LR(x.f+'–'+x.t)}</div><button class="btn sm ghost" data-delw="${x.id}">הסרה</button></div>`).join('')+
-    ex.map(x=>`<div class="unit"><div class="nm">⏱️ חד-פעמי: ${fmtD(parseD(x.date))} • ${LR(x.f+'–'+x.t)}</div><button class="btn sm ghost" data-dele="${x.id}">הסרה</button></div>`).join('');
+    ex.map(x=>`<div class="unit"><div class="nm">⏱️ חד-פעמי: ${fmtD(parseD(x.date))} • ${LR(x.f+'–'+x.t)}</div><button class="btn sm ghost" data-dele="${x.id}">הסרה</button></div>`).join('')+
+    bl.map(x=>`<div class="unit"><div class="nm">🚫 לא פנויה: ${fmtD(parseD(x.date))} • ${x.f?LR(x.f+'–'+x.t):'כל היום'}</div><button class="btn sm ghost" data-delb="${x.id}">ביטול</button></div>`).join('');
 }
 function bindWinList(root){
   root.querySelectorAll('[data-delw]').forEach(b=>b.onclick=()=>{ const before=snapshot(); S.settings.windows=(S.settings.windows||[]).filter(x=>x.id!=b.dataset.delw); save(); buildPlan(); render(); toast('החלון הוסר והלו"ז עודכן'); });
+  root.querySelectorAll('[data-delb]').forEach(b=>b.onclick=()=>{ S.blocks=(S.blocks||[]).filter(x=>x.id!=b.dataset.delb); save(); buildPlan(); render(); toast('בוטל – הזמן חזר ללו"ז'); });
   root.querySelectorAll('[data-dele]').forEach(b=>b.onclick=()=>{ S.extra=(S.extra||[]).filter(x=>x.id!=b.dataset.dele); save(); buildPlan(); render(); toast('הזמן הוסר והלו"ז עודכן'); });
 }
 function removeFixedByDays(days){
@@ -650,6 +662,7 @@ function parseTell(txt){
   if(/סופ?ש|סוף שבוע|סוף השבוע/.test(t)) days.push(5,6);
   const ud=[...new Set(days)].sort();
   if(/בוטל|ביטול|לבטל|כבר לא פנויה|תסיר|הסר/.test(t) && ud.length) return {remove:true,d:ud};
+  if(/לא יכולה|לא אוכל|לא אהיה|לא פנויה|לא זמינה|אין לי זמן|תפוסה|עסוקה|לא אספיק|לא ללמוד|לא לומדת/.test(t)) return parseBlock(t,ud);
   const fixed=/כל |קבוע|בכל|מעכשיו והלאה|כל שבוע/.test(t);
   let f=null,to=null;
   const m=t.match(/(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|עד|ל-?)\s*(\d{1,2})(?:[:.](\d{2}))?/);
@@ -675,6 +688,53 @@ function snapshot(){
   const p=S.plan||buildPlan(); const learnDays=p.days.filter(d=>d.items.some(i=>i.k==='learn'));
   const last=learnDays.length?learnDays[learnDays.length-1].d:null;
   return {last, reviews:p.days.reduce((s,d)=>s+d.items.filter(i=>i.k==='review').length,0), exams:p.days.reduce((s,d)=>s+d.items.filter(i=>i.k==='exam').length,0), behind:p.recs.some(r=>r.t.includes('פיגור'))};
+}
+
+/* ---------- "לא יכולה ללמוד": ימים ושעות תפוסים ---------- */
+function parseBlock(t,ud){
+  const today=startOf(new Date()); const dates=new Set();
+  if(/היום|הערב/.test(t)) dates.add(dkey(today));
+  if(/מחרתיים/.test(t)) dates.add(dkey(addDays(today,2))); else if(/מחר/.test(t)) dates.add(dkey(addDays(today,1)));
+  if(/כל השבוע|השבוע כולו|כל השבוע הזה/.test(t)){ for(let d=new Date(today); ; d=addDays(d,1)){ dates.add(dkey(d)); if(d.getDay()===6) break; } }
+  ud.forEach(w=>{ let x=new Date(today); for(let i=0;i<7;i++){ if(x.getDay()===w) break; x=addDays(x,1); } if(/שבוע הבא/.test(t)) x=addDays(x,7); dates.add(dkey(x)); });
+  const re=/(\d{1,2})[./](\d{1,2})(?![:\d])/g; let mm; while((mm=re.exec(t))){ const y=today.getFullYear(); let d=new Date(y,+mm[2]-1,+mm[1]); if(d<today) d=new Date(y+1,+mm[2]-1,+mm[1]); dates.add(dkey(d)); }
+  let f=null,to=null; const m=t.replace(/(\d{1,2})[./](\d{1,2})(?![:\d])/g,' ').match(/(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|עד)\s*(\d{1,2})(?:[:.](\d{2}))?/);
+  const fix=h=>{ h=+h; if(h<8) h+=12; return h; };
+  if(m){ f=fix(m[1])*60+(+m[2]||0); to=fix(m[3])*60+(+m[4]||0); if(to<=f) to+=12*60; to=Math.min(to,24*60-1); }
+  else { const a=t.match(/(?:אחרי|מ-?|משעה)\s*(\d{1,2})(?:[:.](\d{2}))?/); const b=t.match(/(?:עד|לפני)\s*(\d{1,2})(?:[:.](\d{2}))?/);
+    if(a && /אחרי|מ-?\d|משעה/.test(t)){ f=fix(a[1])*60+(+a[2]||0); to=24*60-1; } else if(b){ f=0; to=fix(b[1])*60+(+b[2]||0); } }
+  return {mode:'block', dates:[...dates].sort(), f:f==null?null:toHM(f), t:to==null?null:toHM(to)};
+}
+function openBlockForm(pre){
+  pre=pre||{}; const today=startOf(new Date()); const sel=new Set(pre.dates&&pre.dates.length?pre.dates:[]);
+  let part=!!pre.f; const days=[]; for(let i=0;i<14;i++) days.push(addDays(today,i));
+  const ov=document.createElement('div'); ov.className='modal';
+  ov.innerHTML=`<div class="sheet"><h2>🚫 לא יכולה ללמוד</h2>
+   <div class="muted">סמני את הימים שבהם את לא פנויה. המורה תעביר את המשימות שלהם לימים אחרים.</div>
+   <div class="daygrid" id="bDays">${days.map(d=>{ const k=dkey(d); const has=windowsFor(d).length||isBlocked(d); return `<button class="btn sm ${sel.has(k)?'rose':'ghost'} ${has?'':'dim'}" data-bd="${k}">${DN[d.getDay()]} ${d.getDate()}.${d.getMonth()+1}</button>`; }).join('')}</div>
+   <div class="seg" style="margin:12px 0 6px;width:max-content"><button data-p="0" class="${part?'':'on1'}">כל היום</button><button data-p="1" class="${part?'on2':''}">רק בשעות מסוימות</button></div>
+   <div class="grid2" id="bHours" style="display:${part?'':'none'}"><label>משעה<input type="time" id="bF" value="${pre.f||'19:00'}"></label><label>עד שעה<input type="time" id="bT" value="${pre.t||'21:00'}"></label></div>
+   <div class="row" style="margin-top:12px;justify-content:space-between"><button class="btn ghost" id="bX">ביטול</button><button class="btn" id="bOk">עדכני את הלו"ז</button></div></div>`;
+  document.body.appendChild(ov);
+  ov.querySelectorAll('[data-bd]').forEach(b=>b.onclick=()=>{ const k=b.dataset.bd; sel.has(k)?sel.delete(k):sel.add(k); b.classList.toggle('rose',sel.has(k)); b.classList.toggle('ghost',!sel.has(k)); });
+  ov.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{ part=b.dataset.p==='1'; ov.querySelectorAll('[data-p]').forEach(x=>x.className=''); b.className=part?'on2':'on1'; $('#bHours',ov).style.display=part?'':'none'; });
+  $('#bX',ov).onclick=()=>ov.remove(); ov.onclick=e=>{ if(e.target===ov) ov.remove(); };
+  $('#bOk',ov).onclick=()=>{
+    if(!sel.size){ toast('בחרי לפחות יום אחד'); return; }
+    let f=null,t=null; if(part){ f=$('#bF',ov).value; t=$('#bT',ov).value; if(!f||!t||toMin(t)<=toMin(f)){ toast('בדקי את השעות'); return; } }
+    const before=snapshot(); const lostMin=[...sel].reduce((s,k)=>s+daySlots(parseD(k)).min,0);
+    const keys=[...sel].sort();
+    S.blocks=(S.blocks||[]).filter(b=>!(keys.includes(b.date) && (!f || !b.f))).concat(keys.map((k,i)=>({id:Date.now()*1000+Math.floor(Math.random()*900)+i,date:k,f,t})));
+    save(); buildPlan(); const after=snapshot(); ov.remove();
+    const gone=lostMin-keys.reduce((s,k)=>s+daySlots(parseD(k)).min,0);
+    let msg=`🎖️ המורה: קיבלתי. ${keys.map(k=>fmtD(parseD(k))).join(', ')} – ${f?`לא פנויה ${LR(f+'–'+t)}`:'לא פנויה כל היום'}. `;
+    if(gone>0) msg+=`ירדו ${gone} דק׳ לימוד, והעברתי את המשימות לימים הפנויים. `; else msg+='בזמנים האלה ממילא לא היה לימוד מתוכנן, אז הלו"ז לא השתנה. ';
+    if(before.last && after.last && after.last>before.last) msg+=`סיום כל הנושאים זז ל־${fmtD(parseD(after.last))} (במקום ${fmtD(parseD(before.last))}). `;
+    if(!before.behind && after.behind){ const fr=nextFri(); msg+=`⚠️ עכשיו יש פיגור קטן – אפשר להשלים בסוף השבוע (${fmtD(fr)}–${fmtD(addDays(fr,1))}) או ללחוץ "התפנה לי זמן" כשיתפנה ערב. `; }
+    else if(gone>0) msg+='אין פיגור – הכול עדיין מסתדר עד המבחן ♥';
+    S.lastTeacherMsg=msg; save(); render(); toast('הלו"ז עודכן ✓');
+    setTimeout(()=>{ const r=$('#tellres'); if(r) r.innerHTML=`<div class="alert love">${esc(msg)}</div>`; else { $('#app').insertAdjacentHTML('afterbegin',`<div class="alert love">${esc(msg)}</div>`); } },60);
+  };
 }
 function openTimeForm(pre){
   pre=pre||{}; const mode=pre.mode||'once';
@@ -1118,6 +1178,6 @@ function bindCloud(root){
 /* ---------- boot ---------- */
 ensurePlan(); render();
 cloudInit(); showWelcome();
-window.__noa={parseTell,daySlots,windowsFor,generateReport,mastery,mergeStates,canon,S:()=>S,CL};
+window.__noa={parseTell,openBlockForm,daySlots,windowsFor,generateReport,mastery,mergeStates,canon,S:()=>S,CL};
 if('serviceWorker' in navigator && (location.protocol==='https:'||location.hostname==='localhost')){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
 })();
