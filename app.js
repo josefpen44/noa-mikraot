@@ -19,11 +19,21 @@ let S;
 try { S = Object.assign(defState(), JSON.parse(localStorage.getItem(KEY)||'{}')); }
 catch(e){ S = defState(); }
 S.settings = Object.assign(defState().settings, S.settings||{});
-function save(){ try{ S.saved=Date.now(); localStorage.setItem(KEY, JSON.stringify(S)); flashSaved(); }catch(e){} }
+// canon = תוכן המצב בלי השדות שמשתנים בלי פעולה של נועה (לו"ז שנבנה מחדש וזמני שמירה)
+function canon(st){ const o={}; Object.keys(st).sort().forEach(k=>{ if(k!=='plan'&&k!=='saved'&&k!=='mt'&&k!=='mts') o[k]=st[k]; }); return stable(o); }
+function stable(v){ if(Array.isArray(v)) return '['+v.map(stable).join(',')+']'; if(v&&typeof v==='object') return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}'; return JSON.stringify(v===undefined?null:v); }
+// שדות "הגדרה" (הגדרות, זמנים נוספים, תגבורים שאושרו...) מתמזגים לפי מי ששינה אותם אחרון – לכל שדה זמן שינוי משלו
+const UNION_KEYS=new Set(['q','units','log','uh','exams','reports','props','created','mt','mts','saved','plan','resetAt','v']);
+let lastField={};
+function snapFields(){ lastField={}; Object.keys(S).forEach(k=>{ if(!UNION_KEYS.has(k)) lastField[k]=stable(S[k]); }); }
+(function initMts(){ if(S.mts) return; S.mts={}; const d=defState(); if(!S.saved) return; Object.keys(S).forEach(k=>{ if(!UNION_KEYS.has(k) && stable(S[k])!==stable(d[k])) S.mts[k]=S.mt||S.saved; }); })();
+snapFields();
+let lastLocalCanon=canon(S);
+function save(){ try{ S.saved=Date.now(); const c=canon(S); if(c!==lastLocalCanon){ S.mt=Date.now(); S.mts=S.mts||{}; new Set([...Object.keys(S),...Object.keys(lastField)]).forEach(k=>{ if(UNION_KEYS.has(k)) return; const f=stable(S[k]); if(f!==lastField[k]){ S.mts[k]=Date.now(); lastField[k]=f; } }); } lastLocalCanon=c; localStorage.setItem(KEY, JSON.stringify(S)); flashSaved(); if(window.__cloudQueue) window.__cloudQueue(); }catch(e){} }
 let _sv; function flashSaved(){ const el=document.getElementById('saved'); if(!el) return; el.style.opacity=1; clearTimeout(_sv); _sv=setTimeout(()=>el.style.opacity=.55,900); }
 // שמירה קבועה: מבקש מהדפדפן לא למחוק את הנתונים, ומסנכרן בין לשוניות פתוחות
 try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(e){}
-window.addEventListener('storage', e=>{ if(e.key===KEY && e.newValue){ try{ S=Object.assign(defState(),JSON.parse(e.newValue)); if(!['quiz','exam','memory','flash'].includes(cur)) render(); else countdowns(); }catch(_){} } });
+window.addEventListener('storage', e=>{ if(e.key===KEY && e.newValue){ try{ S=Object.assign(defState(),JSON.parse(e.newValue)); snapFields(); lastLocalCanon=canon(S); if(!['quiz','exam','memory','flash'].includes(cur)) render(); else countdowns(); }catch(_){} } });
 
 /* ---------- helpers ---------- */
 const $ = (s,el=document)=>el.querySelector(s);
@@ -37,7 +47,9 @@ const addDays = (d,n)=>{ const x=new Date(d); x.setDate(x.getDate()+n); return x
 const daysBetween = (a,b)=>Math.round((startOf(b)-startOf(a))/DAY);
 const fmtD = d => { const x=new Date(d); return HEB_DAYS[x.getDay()]+' '+x.getDate()+'.'+(x.getMonth()+1); };
 function toast(msg){ const t=document.createElement('div'); t.className='toast'; t.textContent=msg; document.body.appendChild(t); setTimeout(()=>t.remove(),2600); }
-function logToday(field,n=1){ const k=dkey(Date.now()); S.log[k]=S.log[k]||{q:0,c:0,min:0}; S.log[k][field]=(S.log[k][field]||0)+n; }
+function logToday(field,n=1){ const k=dkey(Date.now()); const L=S.log[k]=S.log[k]||{q:0,c:0,min:0}; L[field]=(L[field]||0)+n;
+  // ספירה לפי מכשיר – כדי שבמיזוג בין טלפון למחשב הספירה היומית תסתכם נכון
+  try{ L.by=L.by||{}; const b=L.by[DEV]=L.by[DEV]||{}; b[field]=(b[field]||0)+n; }catch(e){} }
 
 /* ---------- unit stats ---------- */
 const unitQs = {}; UNITS.forEach(u=>unitQs[u.id]=[]); BANK.forEach(q=>{ (unitQs[q.t]||(unitQs[q.t]=[])).push(q); });
@@ -275,7 +287,7 @@ function countdowns(){
   const pct=Math.round(100*doneCount()/UNITS.length);
   const lg=S.log[dkey(Date.now())]||{q:0,c:0}; const seen=Object.keys(S.q).length;
   $('#cds').innerHTML=`<div class="cd"><small>מבחן ראשון ${e1.getDate()}.${e1.getMonth()+1}</small><b>${d1>=0?d1:'✓'}</b> ${d1>=0?'ימים':''}</div><div class="cd"><small>מבחן שני ${e2.getDate()}.${e2.getMonth()+1}</small><b>${d2>=0?d2:'✓'}</b> ${d2>=0?'ימים':''}</div><div class="cd"><small>נושאים שנלמדו</small><b>${pct}%</b></div>`+
-   `<div class="live"><span>היום: <b>${lg.q}</b> שאלות • <b>${lg.q?Math.round(100*lg.c/lg.q):0}%</b> הצלחה</span><span>מאגר: <b>${seen}</b>/${BANK.length} • <span id="saved" style="opacity:.55;transition:opacity .3s">💾 נשמר במכשיר</span></span><div class="prog" style="height:6px;margin-top:5px;background:rgba(255,255,255,.25)"><i style="width:${Math.round(100*seen/BANK.length)}%"></i></div></div>`;
+   `<div class="live"><span>היום: <b>${lg.q}</b> שאלות • <b>${lg.q?Math.round(100*lg.c/lg.q):0}%</b> הצלחה</span><span>מאגר: <b>${seen}</b>/${BANK.length} • <span id="saved" style="opacity:.55;transition:opacity .3s">${cloudLabel()}</span></span><div class="prog" style="height:6px;margin-top:5px;background:rgba(255,255,255,.25)"><i style="width:${Math.round(100*seen/BANK.length)}%"></i></div></div>`;
 }
 function render(){ nav(); countdowns(); const v=VIEWS[cur]||VIEWS.home; $('#app').innerHTML=''; v(curArg); }
 
@@ -317,6 +329,7 @@ VIEWS.home=function(){
   const lg=S.log[dkey(Date.now())]||{q:0,c:0};
   let h=`<div class="card"><h2>${GREET()} ${esc(S.settings.name)} <span class="heart">♥</span></h2><div class="muted">${MOTTO[new Date().getDate()%MOTTO.length]}</div>
   <div class="row" style="margin-top:10px"><span class="pill olive">היום: ${lg.q} שאלות</span><span class="pill rose">${lg.q?Math.round(100*lg.c/lg.q):0}% הצלחה</span><span class="pill">${doneCount()}/${UNITS.length} נושאים</span></div></div>`;
+  h+=cloudPromptHTML();
   plan.recs.forEach(r=>h+=`<div class="alert ${r.lv}">${r.lv==='warn'?'⚠️ ':r.lv==='love'?'♥ ':'💡 '}${esc(r.t)}${r.go?` <button class="btn sm" data-go="${r.go}">לדו"ח המורה</button>`:''}</div>`);
   if(today){
     const isToday = today.d===dkey(Date.now());
@@ -333,7 +346,7 @@ VIEWS.home=function(){
    <div class="tile" data-go="memory"><span class="em">🃏</span><b>משחק זיכרון</b><small>מצאי את הזוגות</small></div>
    <div class="tile" data-go="flash"><span class="em">⚡</span><b>כרטיסיות</b><small>חזרה מרווחת</small></div></div></div>`;
   h+=`<div class="muted center">הלו"ז מתעדכן אוטומטית כל יום ב־23:00 לפי ההתקדמות. עודכן לאחרונה: ${new Date(plan.gen).toLocaleString('he-IL',{weekday:'short',hour:'2-digit',minute:'2-digit'})}</div>`;
-  app.innerHTML=h; bindGo(app);
+  app.innerHTML=h; bindGo(app); bindCloud(app);
   app.querySelectorAll('[data-go="quizsmart"]').forEach(b=>b.onclick=()=>startSmart());
   const mt=$('#moreTime'); if(mt) mt.onclick=()=>openTimeForm({mode:'once'});
 };
@@ -341,6 +354,7 @@ VIEWS.plan=function(){
   const plan=ensurePlan(); const app=$('#app'); const todayK=dkey(Date.now());
   let h=`<div class="card"><h2>🗓️ הלו"ז המלא</h2><div class="muted">נבנה מחדש כל לילה ב־23:00 לפי מה שסימנת ולפי התוצאות בתרגולים, ומיד כשמוסיפים זמן. ימי א׳–ה׳: 19:00–23:00. ${S.settings.fri?'שישי: 10:00–15:00. ':''}${S.settings.sat?'שבת: 18:00–22:00. ':''}${(S.settings.windows||[]).length?'+ חלונות קבועים שהוספת.':''}</div>
   <div class="row" style="margin-top:8px"><button class="btn sm ghost" id="rebuild">עדכני עכשיו</button><button class="btn sm olive" id="moreTime">⏱️ התפנה לי זמן</button><button class="btn sm ghost" data-go="tellteacher">💬 חלון קבוע חדש</button></div></div>`;
+  h+=cloudPromptHTML();
   plan.recs.forEach(r=>h+=`<div class="alert ${r.lv}">${esc(r.t)}</div>`);
   plan.days.forEach(d=>{
     const cls = d.type==='exam'?'exam':(d.d===todayK?'today':'');
@@ -417,10 +431,10 @@ VIEWS.teacher=function(){
 VIEWS.more=function(){
   const app=$('#app'); const st=S.settings;
   const total=Object.values(S.q).reduce((s,x)=>s+x.n,0), corr=Object.values(S.q).reduce((s,x)=>s+x.c,0);
-  app.innerHTML=`<div class="card"><h2>📊 ההתקדמות שלי</h2>
+  app.innerHTML=`${cloudCardHTML()}<div class="card"><h2>📊 ההתקדמות שלי</h2>
    <div class="row"><span class="pill olive">${total} תשובות</span><span class="pill rose">${total?Math.round(100*corr/total):0}% הצלחה</span><span class="pill">${Object.keys(S.q).length}/${BANK.length} שאלות נראו</span><span class="pill">${S.exams.length} מבחנים</span></div>
    <h3>הצלחה לפי נושא</h3>${UNITS.map(u=>{const a=unitAcc(u.id);return `<div class="bar"><span class="l">${esc(u.name)}</span><span class="p"><span class="prog"><i style="width:${a.n?Math.round(a.acc*100):0}%"></i></span></span><span>${a.n?Math.round(a.acc*100)+'%':'–'}</span></div>`;}).join('')}</div>
-  <div class="card"><h2>📱 סנכרון בין הטלפון למחשב</h2><div class="muted">ההתקדמות נשמרת בכל מכשיר בנפרד. כדי להעביר: במכשיר אחד לחצי "העתיקי קוד", ובמכשיר השני הדביקי ולחצי "טעני".</div>
+  <div class="card">${CL.user?'<h3>🗂️ גיבוי ידני בקוד (לא חובה)</h3><div class="muted">הסנכרון בענן פעיל, אז אין צורך בזה. הקוד שימושי רק כגיבוי נוסף.</div>':'<h2>📱 סנכרון בקוד</h2><div class="muted">ההתקדמות נשמרת בכל מכשיר. כדי להעביר ידנית: במכשיר אחד לחצי "העתיקי קוד", ובמכשיר השני הדביקי ולחצי "טעני".</div>'}
    <div class="row" style="margin-top:8px"><button class="btn sm" id="exp">העתיקי קוד</button><button class="btn sm ghost" id="dl">שמירה כקובץ</button></div>
    <textarea id="code" placeholder="הדביקי כאן קוד סנכרון..." style="margin-top:8px"></textarea>
    <div class="row" style="margin-top:6px"><button class="btn sm olive" id="imp">טעני את הקוד</button></div></div>
@@ -430,8 +444,9 @@ VIEWS.more=function(){
    <div style="margin-top:8px"><label><input type="checkbox" id="fri" ${st.fri?'checked':''}> לומדת בשישי (10:00–15:00)</label><br><label><input type="checkbox" id="sat" ${st.sat?'checked':''}> לומדת בשבת בערב (18:00–22:00)</label></div>
    <div class="row" style="margin-top:10px"><button class="btn sm" id="sv">שמירה</button><button class="btn sm ghost" id="rst">איפוס כל ההתקדמות</button></div></div>
   <div class="muted center">נבנה באהבה ♥ למען נועה</div>`;
+  bindCloud(app);
   $('#sv').onclick=()=>{ st.name=$('#nm').value||'נועה'; st.exam1=$('#e1').value||st.exam1; st.exam2=$('#e2').value||st.exam2; st.fri=$('#fri').checked; st.sat=$('#sat').checked; save(); buildPlan(); render(); toast('נשמר והלו"ז עודכן'); };
-  $('#rst').onclick=()=>{ if(prompt('לאיפוס מלא הקלידי: איפוס')==='איפוס'){ S=defState(); save(); render(); } };
+  $('#rst').onclick=()=>{ if(prompt('לאיפוס מלא הקלידי: איפוס')==='איפוס'){ S=defState(); S.resetAt=Date.now(); save(); render(); } };
   const code=()=>btoa(unescape(encodeURIComponent(JSON.stringify(S))));
   $('#exp').onclick=async()=>{ const c=code(); $('#code').value=c; try{ await navigator.clipboard.writeText(c); toast('הקוד הועתק – הדביקי במכשיר השני'); }catch(e){ $('#code').select(); toast('סמני והעתיקי את הקוד'); } };
   $('#dl').onclick=()=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([code()],{type:'text/plain'})); a.download='noa-mikraot-backup.txt'; a.click(); };
@@ -899,8 +914,168 @@ function startFlash(units){
   show();
 }
 
+
+/* ---------- סנכרון אוטומטי בענן (Firebase) ---------- */
+// ההתקדמות נשמרת קודם כול במכשיר (localStorage). אחרי התחברות, כל שינוי עולה לענן
+// ומגיע לשאר המכשירים בזמן אמת. כשמגיע מצב ממכשיר אחר – ממזגים (לא דורסים).
+const CL={status:'off',user:null,last:0,err:'',busy:false};
+let FBX=null, fauth=null, fdb=null, unsub=null, pushT=null, lastCloudCanon=null;
+const DEV=(()=>{ try{ let d=localStorage.getItem('noa_dev'); if(!d){ d=Math.random().toString(36).slice(2,10); localStorage.setItem('noa_dev',d); } return d; }catch(e){ return 'x'; } })();
+const cloudCfg=()=>{ const c=window.FB_CONFIG; return c&&c.apiKey&&c.projectId?c:null; };
+const BUSY=()=>['quiz','exam','memory','flash'].includes(cur);
+function cloudLabel(){
+  if(CL.user){ if(CL.status==='err') return '⚠️ לא מסונכרן'; if(CL.status==='sync'||pushT) return '☁️ מסנכרן…'; return '☁️ מסונכרן'; }
+  return '💾 נשמר במכשיר';
+}
+function refreshCloudUI(){ if(!BUSY() && (cur==='more'||cur==='home')) render(); else countdowns(); }
+function errMsg(e){
+  const c=(e&&e.code)||''; const M={
+    'auth/popup-closed-by-user':'החלון נסגר לפני שההתחברות הסתיימה','auth/cancelled-popup-request':'החלון נסגר לפני שההתחברות הסתיימה',
+    'auth/popup-blocked':'הדפדפן חסם את חלון ההתחברות. נסי שוב, או התחברי עם מייל וסיסמה',
+    'auth/unauthorized-domain':'כתובת האתר לא מאושרת ב-Firebase (Authorized domains)',
+    'auth/operation-not-allowed':'שיטת ההתחברות הזו לא הופעלה ב-Firebase',
+    'auth/invalid-email':'כתובת המייל לא תקינה','auth/weak-password':'הסיסמה צריכה להיות באורך 6 תווים לפחות',
+    'auth/wrong-password':'הסיסמה שגויה','auth/too-many-requests':'יותר מדי ניסיונות. נסי שוב בעוד כמה דקות',
+    'auth/network-request-failed':'אין חיבור לאינטרנט כרגע','unavailable':'אין חיבור לאינטרנט כרגע – ננסה שוב אוטומטית',
+    'permission-denied':'אין הרשאה לשמור בענן (כללי Firestore)'};
+  return M[c]||('שגיאה: '+(c||(e&&e.message)||e));
+}
+function loadScript(src){ return new Promise((res,rej)=>{ const x=document.createElement('script'); x.src=src; x.onload=res; x.onerror=rej; document.head.appendChild(x); }); }
+async function cloudInit(){
+  const cfg=cloudCfg(); if(!cfg) return;
+  CL.status='loading';
+  try{ if(!window.FBSDK) await loadScript('fb.js?v=1'); }catch(e){ CL.status='err'; CL.err='לא הצלחתי לטעון את רכיב הסנכרון (אין אינטרנט?)'; refreshCloudUI(); return; }
+  FBX=window.FBSDK; const app=FBX.initializeApp(cfg); fauth=FBX.getAuth(app); fdb=FBX.getFirestore(app);
+  if(cfg.emulator){ FBX.connectAuthEmulator(fauth,'http://127.0.0.1:9099',{disableWarnings:true}); FBX.connectFirestoreEmulator(fdb,'127.0.0.1',8080); }
+  FBX.onAuthStateChanged(fauth, u=>{ CL.user=u||null; if(unsub){ unsub(); unsub=null; } lastCloudCanon=null; if(u) startSync(u); else { CL.status='out'; refreshCloudUI(); } });
+}
+const userRef=()=>FBX.doc(fdb,'users',CL.user.uid);
+function slim(st){ const o={}; Object.keys(st).forEach(k=>{ if(k!=='plan') o[k]=st[k]; }); return o; }
+async function startSync(u){
+  CL.status='sync'; CL.err=''; refreshCloudUI();
+  try{
+    const snap=await FBX.getDoc(userRef());
+    if(snap.exists()) applyRemote(JSON.parse(snap.data().s));
+    await pushNow(true);
+  }catch(e){ CL.status='err'; CL.err=errMsg(e); refreshCloudUI(); }
+  unsub=FBX.onSnapshot(userRef(), snap=>{
+    if(!snap.exists() || snap.metadata.hasPendingWrites) return;
+    const d=snap.data(); CL.last=Date.now();
+    if(d.dev!==DEV){ try{ applyRemote(JSON.parse(d.s)); }catch(e){} }
+    CL.status='ok'; CL.err=''; countdowns(); if(cur==='more'&&!BUSY()) render();
+  }, e=>{ CL.status='err'; CL.err=errMsg(e); refreshCloudUI(); });
+}
+function applyRemote(r){
+  const remoteCanon=canon(Object.assign(defState(),r));
+  const m=mergeStates(S,r); const before=canon(S); const keepPlan=S.plan;
+  S=Object.assign(defState(),m); S.settings=Object.assign(defState().settings,S.settings||{}); S.plan=keepPlan;
+  lastCloudCanon=remoteCanon; snapFields(); lastLocalCanon=canon(S);
+  try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){}
+  if(lastLocalCanon!==before){ buildPlan(); if(!BUSY()) render(); else countdowns(); }
+  if(lastLocalCanon!==remoteCanon) queuePush(); // יש אצלנו משהו שעוד לא בענן
+}
+function queuePush(){ if(!CL.user) return; clearTimeout(pushT); pushT=setTimeout(()=>pushNow(),2500); countdowns(); }
+window.__cloudQueue=queuePush;
+async function pushNow(force){
+  clearTimeout(pushT); pushT=null; if(!CL.user||!FBX) return;
+  const c=canon(S); if(!force && c===lastCloudCanon){ CL.status='ok'; countdowns(); return; }
+  if(force && c===lastCloudCanon) { CL.status='ok'; refreshCloudUI(); return; }
+  try{
+    await FBX.setDoc(userRef(),{s:JSON.stringify(slim(S)),dev:DEV,t:Date.now(),at:FBX.serverTimestamp()});
+    lastCloudCanon=c; CL.status='ok'; CL.err=''; CL.last=Date.now();
+  }catch(e){ CL.status='err'; CL.err=errMsg(e); }
+  countdowns(); if(cur==='more'&&!BUSY()) render();
+}
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='hidden' && pushT) pushNow(); });
+
+/* מיזוג שני מצבים: שום תשובה, סימון או דו"ח לא הולכים לאיבוד */
+function mergeStates(a,b){
+  a=a||{}; b=b||{};
+  const ra=a.resetAt||0, rb=b.resetAt||0;
+  if(ra!==rb) return JSON.parse(JSON.stringify(ra>rb?a:b)); // אחרי איפוס – המצב החדש מנצח
+  const newer=((a.mt||0)>(b.mt||0)) || ((a.mt||0)===(b.mt||0) && stable(slim(a))>=stable(slim(b))) ? a : b;
+  const o={v:Math.max(a.v||1,b.v||1)}; if(ra) o.resetAt=ra;
+  const ma=a.mts||{}, mb=b.mts||{};
+  new Set([...Object.keys(a),...Object.keys(b)]).forEach(k=>{ if(UNION_KEYS.has(k)) return;
+    const ta=ma[k]||0, tb=mb[k]||0; const useA = ta!==tb ? ta>tb : stable(a[k])>=stable(b[k]);
+    const v=useA?a[k]:b[k]; if(v!==undefined) o[k]=JSON.parse(JSON.stringify(v)); });
+  o.mts={}; new Set([...Object.keys(ma),...Object.keys(mb)]).forEach(k=>o.mts[k]=Math.max(ma[k]||0,mb[k]||0));
+  // שאלות: הרשומה עם יותר תשובות (ואז האחרונה)
+  o.q={}; const kq=new Set([...Object.keys(a.q||{}),...Object.keys(b.q||{})]);
+  kq.forEach(k=>{ const x=(a.q||{})[k], y=(b.q||{})[k]; if(!x||!y){ o.q[k]=x||y; return; }
+    const sc=r=>[r.n||0,r.l||0,r.c||0]; const [p,q]=[sc(x),sc(y)];
+    o.q[k] = (p[0]!==q[0]?p[0]>q[0]:p[1]!==q[1]?p[1]>q[1]:p[2]!==q[2]?p[2]>q[2]:stable(x)>=stable(y)) ? x : y; });
+  // נושאים: הסימון האחרון
+  o.units={}; new Set([...Object.keys(a.units||{}),...Object.keys(b.units||{})]).forEach(k=>{ const x=(a.units||{})[k], y=(b.units||{})[k];
+    if(!x||!y){ o.units[k]=x||y; return; } o.units[k]=((x.at||0)!==(y.at||0)?(x.at||0)>(y.at||0):(x.st||0)>=(y.st||0))?x:y; });
+  // יומן יומי: המקסימום לכל יום
+  // יומן יומי: מסכמים את הספירה של כל מכשיר (ומה שנספר לפני שהיה פירוק לפי מכשיר)
+  const sumBy=(B,f)=>Object.values(B||{}).reduce((t,v)=>t+(v[f]||0),0);
+  o.log={}; new Set([...Object.keys(a.log||{}),...Object.keys(b.log||{})]).forEach(k=>{ const x=(a.log||{})[k]||{}, y=(b.log||{})[k]||{};
+    const by={}; [x.by||{},y.by||{}].forEach(B=>Object.entries(B).forEach(([d,v])=>{ const p=by[d]||{}; const r={}; ['q','c','min'].forEach(f=>{ const m=Math.max(p[f]||0,v[f]||0); if(m) r[f]=m; }); by[d]=r; }));
+    const L={by}; ['q','c','min'].forEach(f=>{ const leg=Math.max((x[f]||0)-sumBy(x.by,f),(y[f]||0)-sumBy(y.by,f),0); L[f]=leg+sumBy(by,f); });
+    o.log[k]=L; });
+  // היסטוריית הצלחה לפי נושא: הארוכה יותר
+  o.uh={}; new Set([...Object.keys(a.uh||{}),...Object.keys(b.uh||{})]).forEach(k=>{ const x=(a.uh||{})[k]||[], y=(b.uh||{})[k]||[]; o.uh[k]=(x.length!==y.length?x.length>y.length:x.join('')>=y.join(''))?x:y; });
+  // מבחנים, דו"חות והמלצות: איחוד
+  const uni=(xa,xb,key,pickf)=>{ const m=new Map(); (xa||[]).concat(xb||[]).forEach(x=>{ const k=key(x); const p=m.get(k); m.set(k, p?pickf(p,x):x); }); return [...m.values()]; };
+  o.exams=uni(a.exams,b.exams,e=>e.date+'|'+e.n,(p,x)=>p).sort((x,y)=>x.date-y.date);
+  o.reports=uni(a.reports,b.reports,r=>r.id,(p,x)=>p).sort((x,y)=>x.id-y.id);
+  o.props=uni(a.props,b.props,p=>p.id,(p,x)=>{ if(p.status===x.status) return p; if(p.status==='pending') return x; if(x.status==='pending') return p; return (newer.props||[]).find(z=>z.id===p.id)||p; }).sort((x,y)=>x.id-y.id);
+  o.created=Math.min(a.created||Date.now(),b.created||Date.now());
+  o.mt=Math.max(a.mt||0,b.mt||0); o.saved=Math.max(a.saved||0,b.saved||0);
+  return o;
+}
+function cloudPromptHTML(){
+  if(!cloudCfg() || CL.user || CL.status!=='out' || S.cloudLater) return '';
+  return `<div class="card cloud"><h3>☁️ שההתקדמות תעבור לבד בין הטלפון למחשב?</h3><div class="muted">מתחברים פעם אחת בכל מכשיר – ומשם הכול מסתנכרן אוטומטית.</div>
+   <div class="row" style="margin-top:8px"><button class="btn sm" data-cg="1">התחברות עם Google</button><button class="btn sm ghost" data-go="more">עם מייל וסיסמה</button><button class="btn sm ghost" data-clater="1">לא עכשיו</button></div></div>`;
+}
+function cloudCardHTML(){
+  if(!cloudCfg()) return '';
+  let h=`<div class="card cloud"><h2>☁️ סנכרון אוטומטי בין המכשירים</h2>`;
+  if(CL.user){
+    const who=CL.user.email||CL.user.displayName||'';
+    h+=`<div class="row"><span class="pill ok">מחוברת${who?' • '+esc(who):''}</span><span class="pill">${CL.status==='err'?'⚠️ לא מסונכרן':CL.status==='sync'||pushT?'מסנכרן…':'✓ מסונכרן'}${CL.last?' • '+new Date(CL.last).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'}):''}</span></div>
+     ${CL.err?`<div class="alert warn" style="margin-top:8px">${esc(CL.err)}</div>`:''}
+     <div class="muted" style="margin-top:6px">כל תשובה, סימון נושא ודו"ח נשמרים בענן ומגיעים לשאר המכשירים שבהם התחברת עם אותו חשבון.</div>
+     <div class="row" style="margin-top:8px"><button class="btn sm ghost" data-csync="1">סנכרון עכשיו</button><button class="btn sm ghost" data-cout="1">התנתקות</button></div>`;
+  } else if(CL.status==='loading'||CL.status==='off'){
+    h+=`<div class="muted">טוען…</div>`;
+  } else {
+    h+=`<div class="muted">מתחברים פעם אחת בכל מכשיר (טלפון ומחשב) עם אותו חשבון – וההתקדמות עוברת לבד, בזמן אמת. מה שכבר יש במכשיר הזה יתמזג לענן.</div>
+     ${CL.err?`<div class="alert warn" style="margin-top:8px">${esc(CL.err)}</div>`:''}
+     <div class="row" style="margin-top:10px"><button class="btn" data-cg="1">התחברות עם Google</button></div>
+     <details style="margin-top:10px" ${CL.formOpen?'open':''}><summary>או עם מייל וסיסמה</summary>
+      <input type="email" id="cEmail" placeholder="מייל" autocomplete="email" style="margin-top:8px" dir="ltr" value="${esc(CL.email||'')}">
+      <input type="password" id="cPass" placeholder="סיסמה (6 תווים לפחות)" autocomplete="current-password" style="margin-top:6px" dir="ltr">
+      <div class="row" style="margin-top:8px"><button class="btn sm olive" data-cem="1">כניסה / יצירת חשבון</button><button class="btn sm ghost" data-creset="1">שכחתי סיסמה</button></div>
+     </details>`;
+  }
+  return h+`</div>`;
+}
+async function cloudAct(fn){ if(CL.busy) return; CL.busy=true; CL.err=''; try{ await fn(); }catch(e){ CL.err=errMsg(e); if(CL.status!=='ok') CL.status='out'; refreshCloudUI(); toast(CL.err); } finally{ CL.busy=false; } }
+function bindCloud(root){
+  root.querySelectorAll('[data-cg]').forEach(b=>b.onclick=()=>cloudAct(async()=>{ if(!FBX) throw {message:'רכיב הסנכרון עוד נטען, נסי שוב בעוד רגע'}; const pr=new FBX.GoogleAuthProvider(); pr.setCustomParameters({prompt:'select_account'}); await FBX.signInWithPopup(fauth,pr); toast('מחוברת ✓ ההתקדמות מסתנכרנת'); }));
+  root.querySelectorAll('[data-clater]').forEach(b=>b.onclick=()=>{ S.cloudLater=1; save(); render(); });
+  root.querySelectorAll('[data-cout]').forEach(b=>b.onclick=()=>cloudAct(async()=>{ await pushNow(); await FBX.signOut(fauth); toast('התנתקת. ההתקדמות נשארת במכשיר'); }));
+  root.querySelectorAll('[data-csync]').forEach(b=>b.onclick=()=>cloudAct(async()=>{ await pushNow(true); toast('מסונכרן ✓'); }));
+  const em=root.querySelector('[data-cem]'); if(em) em.onclick=()=>cloudAct(async()=>{
+    const e=$('#cEmail').value.trim(), p=$('#cPass').value; CL.formOpen=1; CL.email=e; if(!e||!p) throw {message:'צריך מייל וסיסמה'};
+    try{ await FBX.signInWithEmailAndPassword(fauth,e,p); }
+    catch(err){
+      if(!['auth/invalid-credential','auth/user-not-found','auth/invalid-login-credentials'].includes(err.code)) throw err;
+      try{ await FBX.createUserWithEmailAndPassword(fauth,e,p); toast('נוצר חשבון חדש ✓'); }
+      catch(e2){ if(e2.code==='auth/email-already-in-use') throw {code:'auth/wrong-password'}; throw e2; }
+    }
+    toast('מחוברת ✓ ההתקדמות מסתנכרנת');
+  });
+  const rs=root.querySelector('[data-creset]'); if(rs) rs.onclick=()=>cloudAct(async()=>{ const e=$('#cEmail').value.trim(); if(!e) throw {message:'כתבי קודם את המייל'}; await FBX.sendPasswordResetEmail(fauth,e); toast('נשלח מייל לאיפוס סיסמה'); });
+}
+
 /* ---------- boot ---------- */
 ensurePlan(); render();
-window.__noa={parseTell,daySlots,windowsFor,generateReport,mastery,S:()=>S};
+cloudInit();
+window.__noa={parseTell,daySlots,windowsFor,generateReport,mastery,mergeStates,canon,S:()=>S,CL};
 if('serviceWorker' in navigator && location.protocol==='https:'){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
 })();
